@@ -167,6 +167,87 @@ int at_set_connect_timeout(ATRequest *r, int seconds) {
     long clamped = seconds < 5 ? 5L : (seconds > 120 ? 120L : (long)seconds);
     return curl_easy_setopt(r->curl, CURLOPT_CONNECTTIMEOUT, clamped);
 }
+static int map_proxy_type(ct_proxy_type_t type, long *out_curl_type) {
+    switch (type) {
+        case CT_PROXY_HTTP:
+            *out_curl_type = (long)CURLPROXY_HTTP;
+            return 1;
+        case CT_PROXY_HTTPS:
+            *out_curl_type = (long)CURLPROXY_HTTPS;
+            return 1;
+        case CT_PROXY_SOCKS4:
+            *out_curl_type = (long)CURLPROXY_SOCKS4;
+            return 1;
+        case CT_PROXY_SOCKS5:
+            *out_curl_type = (long)CURLPROXY_SOCKS5;
+            return 1;
+        case CT_PROXY_SOCKS5_HOSTNAME:
+            *out_curl_type = (long)CURLPROXY_SOCKS5_HOSTNAME;
+            return 1;
+    }
+    return 0;
+}
+int at_set_proxy_options(ATRequest *r, const ct_proxy_options_t *options) {
+    if (!r || !options) return CURLE_BAD_FUNCTION_ARGUMENT;
+
+    CURLcode code = CURLE_OK;
+    if (options->enabled) {
+        if (!options->host || !*options->host) return CURLE_BAD_FUNCTION_ARGUMENT;
+        if (options->port < 0 || options->port > 65535) return CURLE_BAD_FUNCTION_ARGUMENT;
+
+        long curl_proxy_type = (long)CURLPROXY_HTTP;
+        if (!map_proxy_type(options->type, &curl_proxy_type)) return CURLE_BAD_FUNCTION_ARGUMENT;
+
+        code = curl_easy_setopt(r->curl, CURLOPT_PROXYTYPE, curl_proxy_type);
+        if (code != CURLE_OK) return code;
+
+        code = curl_easy_setopt(r->curl, CURLOPT_PROXY, options->host);
+        if (code != CURLE_OK) return code;
+
+        code = curl_easy_setopt(r->curl, CURLOPT_PROXYPORT, options->port > 0 ? (long)options->port : 0L);
+        if (code != CURLE_OK) return code;
+
+        const char *proxy_user = (options->username && *options->username) ? options->username : NULL;
+        const char *proxy_pass = (options->password && *options->password) ? options->password : NULL;
+        code = curl_easy_setopt(r->curl, CURLOPT_PROXYUSERNAME, proxy_user);
+        if (code != CURLE_OK) return code;
+        code = curl_easy_setopt(r->curl, CURLOPT_PROXYPASSWORD, proxy_pass);
+        if (code != CURLE_OK) return code;
+
+        const char *no_proxy = (options->no_proxy && *options->no_proxy) ? options->no_proxy : NULL;
+        code = curl_easy_setopt(r->curl, CURLOPT_NOPROXY, no_proxy);
+        if (code != CURLE_OK) return code;
+    } else {
+        code = curl_easy_setopt(r->curl, CURLOPT_PROXY, "");
+        if (code != CURLE_OK) return code;
+        code = curl_easy_setopt(r->curl, CURLOPT_PROXYPORT, 0L);
+        if (code != CURLE_OK) return code;
+        code = curl_easy_setopt(r->curl, CURLOPT_PROXYUSERNAME, NULL);
+        if (code != CURLE_OK) return code;
+        code = curl_easy_setopt(r->curl, CURLOPT_PROXYPASSWORD, NULL);
+        if (code != CURLE_OK) return code;
+        code = curl_easy_setopt(r->curl, CURLOPT_NOPROXY, NULL);
+        if (code != CURLE_OK) return code;
+    }
+
+    if (options->tcp_keepalive_enabled) {
+        code = curl_easy_setopt(r->curl, CURLOPT_TCP_KEEPALIVE, 1L);
+        if (code != CURLE_OK) return code;
+        if (options->tcp_keepidle_seconds > 0) {
+            code = curl_easy_setopt(r->curl, CURLOPT_TCP_KEEPIDLE, (long)options->tcp_keepidle_seconds);
+            if (code != CURLE_OK) return code;
+        }
+        if (options->tcp_keepintvl_seconds > 0) {
+            code = curl_easy_setopt(r->curl, CURLOPT_TCP_KEEPINTVL, (long)options->tcp_keepintvl_seconds);
+            if (code != CURLE_OK) return code;
+        }
+    } else {
+        code = curl_easy_setopt(r->curl, CURLOPT_TCP_KEEPALIVE, 0L);
+        if (code != CURLE_OK) return code;
+    }
+
+    return CURLE_OK;
+}
 int64_t at_file_size(ATRequest *r) {
     if (!r) return -1;
     curl_off_t size = -1;

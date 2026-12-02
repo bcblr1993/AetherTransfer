@@ -23,18 +23,30 @@ public struct RemoteClient: RemoteTransport, Sendable {
     public let credentials: Credentials
     public let speedLimitBytesPerSec: Int64?
     public let transferMode: TransferMode
+    public let proxyConfig: NetworkProxyConfig?
+    private let proxyPassword: String?
+    private let proxyStore: NetworkProxyStore
+    private let proxyCredentialAccount: String
     private let httpSession: URLSession
 
     public init(
         profile: ServerProfile,
         credentials: Credentials,
         speedLimitBytesPerSec: Int64? = nil,
-        transferMode: TransferMode? = nil
+        transferMode: TransferMode? = nil,
+        proxyConfig: NetworkProxyConfig? = nil,
+        proxyPassword: String? = nil,
+        proxyStore: NetworkProxyStore = .shared,
+        proxyCredentialAccount: String = ProxyCredentialStore.defaultAccount
     ) {
         self.profile = profile
         self.credentials = credentials
         self.speedLimitBytesPerSec = speedLimitBytesPerSec
         self.transferMode = transferMode ?? profile.defaultTransferMode
+        self.proxyConfig = proxyConfig
+        self.proxyPassword = proxyPassword
+        self.proxyStore = proxyStore
+        self.proxyCredentialAccount = proxyCredentialAccount
         self.httpSession = .shared
     }
 
@@ -43,12 +55,20 @@ public struct RemoteClient: RemoteTransport, Sendable {
         credentials: Credentials,
         speedLimitBytesPerSec: Int64? = nil,
         transferMode: TransferMode? = nil,
-        httpSession: URLSession
+        httpSession: URLSession,
+        proxyConfig: NetworkProxyConfig? = nil,
+        proxyPassword: String? = nil,
+        proxyStore: NetworkProxyStore = .shared,
+        proxyCredentialAccount: String = ProxyCredentialStore.defaultAccount
     ) {
         self.profile = profile
         self.credentials = credentials
         self.speedLimitBytesPerSec = speedLimitBytesPerSec
         self.transferMode = transferMode ?? profile.defaultTransferMode
+        self.proxyConfig = proxyConfig
+        self.proxyPassword = proxyPassword
+        self.proxyStore = proxyStore
+        self.proxyCredentialAccount = proxyCredentialAccount
         self.httpSession = httpSession
     }
 
@@ -105,6 +125,72 @@ public struct RemoteClient: RemoteTransport, Sendable {
         }
     }
 
+    internal func resolvedProxySettings() -> (config: NetworkProxyConfig, password: String) {
+        let config = proxyConfig ?? proxyStore.load()
+        guard config.isProxyActive else {
+            return (config, "")
+        }
+        if let proxyPassword {
+            return (config, proxyPassword)
+        }
+        let loaded = (try? ProxyCredentialStore.load(account: proxyCredentialAccount)) ?? ""
+        return (config, loaded)
+    }
+
+    internal static func sanitizeErrorMessage(_ message: String, proxyPassword: String?) -> String {
+        var sanitized = TranscriptRedactor.sanitize(message)
+        if let proxyPassword, !proxyPassword.isEmpty {
+            sanitized = sanitized.replacingOccurrences(of: proxyPassword, with: "[REDACTED]")
+        }
+        return sanitized
+    }
+
+    private static func applyProxyOptions(
+        to request: OpaquePointer,
+        config: NetworkProxyConfig,
+        password: String
+    ) throws {
+        let proxyActive = config.isProxyActive
+        let host = proxyActive ? config.trimmedHost : ""
+        let username = proxyActive ? config.trimmedUsername : ""
+        let effectivePassword = proxyActive ? password : ""
+        let noProxy = proxyActive ? (config.curlNoProxyValue ?? "") : ""
+        let port = proxyActive ? Int32(config.effectivePort) : 0
+        let keepAliveEnabled: Int32 = config.tcpKeepAliveEnabled ? 1 : 0
+        let keepIdle = Int32(config.clampedKeepIdleSeconds)
+        let keepInterval = Int32(config.clampedKeepIntervalSeconds)
+
+        let result: Int32 = host.withCString { hostPtr in
+            username.withCString { userPtr in
+                effectivePassword.withCString { passPtr in
+                    noProxy.withCString { noProxyPtr in
+                        var options = ct_proxy_options_t(
+                            enabled: proxyActive ? 1 : 0,
+                            type: config.kind.curlProxyType,
+                            host: proxyActive ? hostPtr : nil,
+                            port: port,
+                            username: username.isEmpty ? nil : userPtr,
+                            password: effectivePassword.isEmpty ? nil : passPtr,
+                            no_proxy: noProxy.isEmpty ? nil : noProxyPtr,
+                            tcp_keepalive_enabled: keepAliveEnabled,
+                            tcp_keepidle_seconds: keepIdle,
+                            tcp_keepintvl_seconds: keepInterval
+                        )
+                        return at_set_proxy_options(request, &options)
+                    }
+                }
+            }
+        }
+
+        guard result == 0 else {
+            at_destroy(request)
+            throw TransferError.remote(L10n.tr(
+                "无法配置网络代理或 TCP 保活参数。",
+                "Unable to configure network proxy or TCP keep-alive options."
+            ))
+        }
+    }
+
     internal func createConfiguredRequest(
         path: String,
         directory: Bool = false,
@@ -112,7 +198,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
         transferFilename: String? = nil,
         offset: Int64? = nil,
         rangeEnd: Int64 = -1,
-        expectedTotal: Int64 = -1
+        expectedTotal: Int64 = -1,
+        resolvedProxy: (config: NetworkProxyConfig, password: String)? = nil
     ) throws -> OpaquePointer {
         let url = try profile.url(path: path, directory: directory)
         let request = url.withCString { url in profile.username.withCString { user in credentials.password.withCString { password in
@@ -169,6 +256,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
                 throw TransferError.remote("无法设置传输窗口。")
             }
         }
+        let proxySettings = resolvedProxy ?? resolvedProxySettings()
+        try Self.applyProxyOptions(to: request, config: proxySettings.config, password: proxySettings.password)
         return request
     }
 
@@ -211,6 +300,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws -> (output: String, fileTime: Int64) {
         try Task.checkCancellation()
+        let resolvedProxy = resolvedProxySettings()
+        let proxySecret = resolvedProxy.password
         let request = try createConfiguredRequest(
             path: path,
             directory: directory,
@@ -218,7 +309,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
             transferFilename: transferFilename,
             offset: offset,
             rangeEnd: rangeEnd,
-            expectedTotal: expectedTotal
+            expectedTotal: expectedTotal,
+            resolvedProxy: resolvedProxy
         )
         let box = RequestBox(pointer: request, callback: progress)
         return try await withTaskCancellationHandler {
@@ -237,7 +329,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
                     if !key.isEmpty && key != profile.trustedHostKey {
                         throw TransferError.hostKeyRequired(key: key, changed: profile.trustedHostKey != nil)
                     }
-                    throw TransferError.remote(String(cString: at_error(box.pointer)))
+                    let rawError = String(cString: at_error(box.pointer))
+                    throw TransferError.remote(Self.sanitizeErrorMessage(rawError, proxyPassword: proxySecret))
                 }
                 let output = String(cString: at_result(box.pointer))
                 let fileTime = at_file_time(box.pointer)
@@ -507,7 +600,14 @@ public struct RemoteClient: RemoteTransport, Sendable {
                 "Raw commands are not supported for \(profile.protocolKind.title)."
             ))
         }
-        let request = try createConfiguredRequest(path: path, directory: true, mode: 3)
+        let resolvedProxy = resolvedProxySettings()
+        let proxySecret = resolvedProxy.password
+        let request = try createConfiguredRequest(
+            path: path,
+            directory: true,
+            mode: 3,
+            resolvedProxy: resolvedProxy
+        )
         let box = RequestBox(pointer: request, callback: { _ in })
         return try await withTaskCancellationHandler {
             try await Task.detached {
@@ -530,17 +630,17 @@ public struct RemoteClient: RemoteTransport, Sendable {
                         let combined = rawOutput.isEmpty ? rawError : rawOutput
                         return RawCommandResult(
                             command: sanitizedCommand,
-                            output: TranscriptRedactor.sanitize(combined),
+                            output: Self.sanitizeErrorMessage(combined, proxyPassword: proxySecret),
                             succeeded: false
                         )
                     }
-                    throw TransferError.remote(TranscriptRedactor.sanitize(rawError))
+                    throw TransferError.remote(Self.sanitizeErrorMessage(rawError, proxyPassword: proxySecret))
                 }
 
                 let outputText = rawOutput.isEmpty ? rawError : rawOutput
                 return RawCommandResult(
                     command: sanitizedCommand,
-                    output: TranscriptRedactor.sanitize(outputText),
+                    output: Self.sanitizeErrorMessage(outputText, proxyPassword: proxySecret),
                     succeeded: true
                 )
             }.value
