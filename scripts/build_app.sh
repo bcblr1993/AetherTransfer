@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${VERSION:-0.3.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-2026112502}"
+VERSION="${VERSION:-0.4.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-2026120201}"
 FEED_URL="${FEED_URL:-https://github.com/bcblr1993/AetherTransfer/releases/latest/download/appcast.json}"
 ENTITLEMENTS="scripts/Entitlements.plist"
 
@@ -146,8 +146,8 @@ cat > "outputs/appcast.json" <<JSON
     "sha256": "${ZIP_SHA256}",
     "sizeBytes": ${ZIP_SIZE},
     "minimumSystemVersion": "26.0",
-    "releaseNotesZh": "AetherTransfer v${VERSION}（Transmit 5 深度对齐）：新增 FTP Active/Passive 与 Automatic/ASCII/Binary 传输模式、Raw FTP/SFTP 命令控制台、S3 服务商预设 / ListBuckets 桶发现与 AWS STS AssumeRole + MFA 临时凭据、FileZilla/Cyberduck/Transmit/SSH/AWS 书签导入器、防 Zip-Slip 解压、内置编辑器查找替换（⌘F）与 UTF-8/UTF-16/ISO-8859-1/GB18030 多编码、高级同步（时间偏移补偿、最近修改、跟随符号链接、Simulate 干跑与 CSV 导出）、Files & Editors 偏好设置（按扩展名自定义编辑器）、View Options（⌘J）、活跃传输关闭/断连守护及完整 macOS 菜单快捷键。",
-    "releaseNotesEn": "AetherTransfer v${VERSION} (Deep Transmit 5 Parity): adds FTP Active/Passive and Automatic/ASCII/Binary transfer modes, Raw FTP/SFTP Command Console, S3 provider presets / ListBuckets discovery / AWS STS AssumeRole + MFA temporary credentials, bookmark importers (FileZilla, Cyberduck, Transmit, SSH, AWS), Zip-Slip-safe archive extraction, built-in editor Find & Replace (⌘F) with UTF-8/UTF-16/ISO-8859-1/GB18030 encodings, Sync time offset / modified-within / follow symlinks / Simulate dry-run / CSV export, Files & Editors preferences (per-extension custom editors), View Options (⌘J), active-transfer close/disconnect guard, and complete macOS menu shortcuts."
+    "releaseNotesZh": "AetherTransfer v${VERSION}（Transmit 5 界面重塑与原生架构对齐）：采用零侧边栏双栏工作区与 38pt 统一紧凑标题栏标签页及右上角四枚单色工具按钮（传输 ⇅、操作 ⚙️、检查器 ⓘ、搜索 🔍）；新增原生 NSOutlineView 树形文件浏览器（Name / Size / Date Modified 三列、懒加载目录展开与键盘快捷键）、28pt 紧凑窗格头栏与 Places 快捷栏、Transmit 5 高密度 Server Outline 启动台（集成 Bonjour 局域网发现、非秘密 Connection History 历史与 28pt 底部栏）、titlebar 传输进度环与 Transfers 弹出面板，以及 0 字节断点续传暂存文件自动清理。",
+    "releaseNotesEn": "AetherTransfer v${VERSION} (Transmit 5 UI Parity & Native Outline Overhaul): delivers a zero-sidebar dual-pane workspace with a 38pt unified compact titlebar tab strip and four monochrome trailing glyphs (Transfers ⇅, Actions ⚙️, Inspector ⓘ, Search 🔍); adds a native NSOutlineView 3-column tree file browser (Name / Size / Date Modified with lazy folder expansion and keyboard navigation), a 28pt compact pane header and Places bar, a high-density Server Outline launchpad (with Bonjour LAN discovery, non-secret Connection History, and a 28pt bottom bar), a titlebar transfer progress ring with Transfers popover, and orphaned 0-byte resume staging file cleanup."
   }
 }
 JSON
