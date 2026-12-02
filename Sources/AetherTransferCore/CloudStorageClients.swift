@@ -584,14 +584,42 @@ public final class B2Client: RemoteTransport, @unchecked Sendable {
         stagingRemotePath: String? = nil,
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws {
+        try await upload(
+            local,
+            to: remote,
+            overwrite: overwrite,
+            offset: offset,
+            stagingRemotePath: stagingRemotePath,
+            customHeaders: [:],
+            progress: progress
+        )
+    }
+
+    public func upload(
+        _ local: URL,
+        to remote: String,
+        overwrite: Bool = false,
+        offset: Int64? = nil,
+        stagingRemotePath: String? = nil,
+        customHeaders: [String: String],
+        progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
+    ) async throws {
         try Task.checkCancellation()
         try await HTTPStreamingHelper.checkConflict(transport: self, remote: remote, overwrite: overwrite, offset: offset)
+        let safeCustomHeaders = CloudHeaderSanitizer.sanitize(customHeaders).headers
         let auth = try await authorize()
         let key = Self.b2Key(for: remote, isDirectory: false)
         let fileSize = try await HTTPStreamingHelper.fileSize(at: local)
 
         if fileSize > largeFileThreshold {
-            try await uploadLargeFile(local: local, key: key, fileSize: fileSize, auth: auth, progress: progress)
+            try await uploadLargeFile(
+                local: local,
+                key: key,
+                fileSize: fileSize,
+                auth: auth,
+                customHeaders: safeCustomHeaders,
+                progress: progress
+            )
             return
         }
 
@@ -606,9 +634,12 @@ public final class B2Client: RemoteTransport, @unchecked Sendable {
         }
         var req = URLRequest(url: uploadURL, timeoutInterval: 60)
         req.httpMethod = "POST"
+        req.setValue("b2/x-auto", forHTTPHeaderField: "Content-Type")
+        for (headerKey, headerValue) in safeCustomHeaders.sorted(by: { $0.key.localizedCompare($1.key) == .orderedAscending }) {
+            req.setValue(headerValue, forHTTPHeaderField: headerKey)
+        }
         req.setValue(uploadTicket.authorizationToken, forHTTPHeaderField: "Authorization")
         req.setValue(Self.b2PercentEncode(key), forHTTPHeaderField: "X-Bz-File-Name")
-        req.setValue("b2/x-auto", forHTTPHeaderField: "Content-Type")
         req.setValue("\(byteCount)", forHTTPHeaderField: "Content-Length")
         req.setValue(sha1Hex, forHTTPHeaderField: "X-Bz-Content-Sha1")
 
@@ -631,15 +662,33 @@ public final class B2Client: RemoteTransport, @unchecked Sendable {
         key: String,
         fileSize: Int64,
         auth: AuthContext,
+        customHeaders: [String: String] = [:],
         progress: @escaping @Sendable (TransferProgress) -> Void
     ) async throws {
+        var contentType = "b2/x-auto"
+        var fileInfo: [String: String] = [:]
+        for (headerKey, headerValue) in customHeaders {
+            let lower = headerKey.lowercased()
+            if lower == "content-type" && !headerValue.isEmpty {
+                contentType = headerValue
+            } else if lower.hasPrefix("x-bz-info-") {
+                let infoKey = String(headerKey.dropFirst("x-bz-info-".count))
+                if !infoKey.isEmpty {
+                    fileInfo[infoKey] = headerValue
+                }
+            }
+        }
+        var startBody: [String: Any] = [
+            "bucketId": auth.bucketId,
+            "fileName": key,
+            "contentType": contentType
+        ]
+        if !fileInfo.isEmpty {
+            startBody["fileInfo"] = fileInfo
+        }
         let startResp: B2StartLargeFileResponse = try await apiPostJSON(
             path: "/b2api/v2/b2_start_large_file",
-            body: [
-                "bucketId": auth.bucketId,
-                "fileName": key,
-                "contentType": "b2/x-auto"
-            ],
+            body: startBody,
             auth: auth
         )
         let fileId = startResp.fileId
@@ -1040,6 +1089,12 @@ public struct AzureBlobClient: RemoteTransport, Sendable {
         contentLength: Int64? = nil,
         now: Date = Date()
     ) throws -> URLRequest {
+        let protectedAzureHeaders: Set<String> = [
+            "authorization",
+            "host",
+            "x-ms-date",
+            "x-ms-version"
+        ]
         if usesSAS {
             var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let existing = components?.percentEncodedQuery
@@ -1052,8 +1107,11 @@ public struct AzureBlobClient: RemoteTransport, Sendable {
             var req = URLRequest(url: sasURL, timeoutInterval: 60)
             req.httpMethod = method
             req.setValue(Self.apiVersion, forHTTPHeaderField: "x-ms-version")
-            for (k, v) in headers {
-                req.setValue(v, forHTTPHeaderField: k)
+            for (k, v) in headers.sorted(by: { $0.key.localizedCompare($1.key) == .orderedAscending }) {
+                let trimmedKey = k.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+                guard CloudHeaderSanitizer.isValidRFCFieldName(trimmedKey),
+                      !protectedAzureHeaders.contains(trimmedKey.lowercased()) else { continue }
+                req.setValue(CloudHeaderSanitizer.sanitizeValue(v), forHTTPHeaderField: trimmedKey)
             }
             return req
         }
@@ -1068,8 +1126,11 @@ public struct AzureBlobClient: RemoteTransport, Sendable {
             "x-ms-date": HTTPStreamingHelper.formatRFC1123GMT(now),
             "x-ms-version": Self.apiVersion
         ]
-        for (k, v) in headers {
-            mergedHeaders[k] = v
+        for (k, v) in headers.sorted(by: { $0.key.localizedCompare($1.key) == .orderedAscending }) {
+            let trimmedKey = k.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+            guard CloudHeaderSanitizer.isValidRFCFieldName(trimmedKey),
+                  !protectedAzureHeaders.contains(trimmedKey.lowercased()) else { continue }
+            mergedHeaders[trimmedKey] = CloudHeaderSanitizer.sanitizeValue(v)
         }
         for (k, v) in mergedHeaders {
             req.setValue(v, forHTTPHeaderField: k)
@@ -1249,16 +1310,39 @@ public struct AzureBlobClient: RemoteTransport, Sendable {
         stagingRemotePath: String? = nil,
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws {
+        try await upload(
+            local,
+            to: remote,
+            overwrite: overwrite,
+            offset: offset,
+            stagingRemotePath: stagingRemotePath,
+            customHeaders: [:],
+            progress: progress
+        )
+    }
+
+    public func upload(
+        _ local: URL,
+        to remote: String,
+        overwrite: Bool = false,
+        offset: Int64? = nil,
+        stagingRemotePath: String? = nil,
+        customHeaders: [String: String],
+        progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
+    ) async throws {
         try Task.checkCancellation()
         try await HTTPStreamingHelper.checkConflict(transport: self, remote: remote, overwrite: overwrite, offset: offset)
 
+        let safeCustomHeaders = CloudHeaderSanitizer.sanitize(customHeaders).headers
         let key = Self.azureBlobKey(for: remote, isDirectory: false)
         let url = try endpointURL(blobKey: key)
         let fileSize = try await HTTPStreamingHelper.fileSize(at: local)
-        let headers: [String: String] = [
-            "x-ms-blob-type": "BlockBlob",
-            "Content-Length": "\(fileSize)"
-        ]
+        var headers: [String: String] = [:]
+        for (k, v) in safeCustomHeaders where k.caseInsensitiveCompare("x-ms-blob-type") != .orderedSame {
+            headers[k] = v
+        }
+        headers["x-ms-blob-type"] = "BlockBlob"
+        headers["Content-Length"] = "\(fileSize)"
         let req = try signedRequest(url: url, method: "PUT", headers: headers, contentLength: fileSize)
         let (_, http) = try await HTTPStreamingHelper.sendStreamedUpload(
             session: session,
@@ -2016,14 +2100,38 @@ public final class SwiftStorageClient: RemoteTransport, @unchecked Sendable {
         stagingRemotePath: String? = nil,
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws {
+        try await upload(
+            local,
+            to: remote,
+            overwrite: overwrite,
+            offset: offset,
+            stagingRemotePath: stagingRemotePath,
+            customHeaders: [:],
+            progress: progress
+        )
+    }
+
+    public func upload(
+        _ local: URL,
+        to remote: String,
+        overwrite: Bool = false,
+        offset: Int64? = nil,
+        stagingRemotePath: String? = nil,
+        customHeaders: [String: String],
+        progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
+    ) async throws {
         try Task.checkCancellation()
         try await HTTPStreamingHelper.checkConflict(transport: self, remote: remote, overwrite: overwrite, offset: offset)
+        let safeCustomHeaders = CloudHeaderSanitizer.sanitize(customHeaders).headers
         let auth = try await authenticate()
         let url = try objectURL(for: remote, isDirectory: false, auth: auth)
         let fileSize = try await HTTPStreamingHelper.fileSize(at: local)
 
         var req = URLRequest(url: url, timeoutInterval: 60)
         req.httpMethod = "PUT"
+        for (headerKey, headerValue) in safeCustomHeaders.sorted(by: { $0.key.localizedCompare($1.key) == .orderedAscending }) {
+            req.setValue(headerValue, forHTTPHeaderField: headerKey)
+        }
         req.setValue(auth.token, forHTTPHeaderField: "X-Auth-Token")
         req.setValue("\(fileSize)", forHTTPHeaderField: "Content-Length")
 
