@@ -295,26 +295,54 @@ public struct S3Client: RemoteTransport, Sendable {
         stagingRemotePath: String? = nil,
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws {
+        try await upload(
+            local,
+            to: remote,
+            overwrite: overwrite,
+            offset: offset,
+            stagingRemotePath: stagingRemotePath,
+            customHeaders: [:],
+            progress: progress
+        )
+    }
+
+    public func upload(
+        _ local: URL,
+        to remote: String,
+        overwrite: Bool = false,
+        offset: Int64? = nil,
+        stagingRemotePath: String? = nil,
+        customHeaders: [String: String],
+        progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
+    ) async throws {
         try Task.checkCancellation()
         try await HTTPStreamingHelper.checkConflict(transport: self, remote: remote, overwrite: overwrite, offset: offset)
 
+        let safeCustomHeaders = CloudHeaderSanitizer.sanitize(customHeaders).headers
         let key = Self.s3ObjectKey(for: remote, isDirectory: false)
         let fileSize = try await HTTPStreamingHelper.fileSize(at: local)
 
         if fileSize > multipartThreshold {
-            try await uploadMultipart(local: local, key: key, fileSize: fileSize, progress: progress)
+            try await uploadMultipart(
+                local: local,
+                key: key,
+                fileSize: fileSize,
+                customHeaders: safeCustomHeaders,
+                progress: progress
+            )
             return
         }
 
         let (payloadHash, byteCount) = try await HTTPStreamingHelper.streamDigest(fileAt: local, using: SHA256.self)
         let url = try endpointURL(objectKey: key)
-        var extraHeaders: [String: String] = [
-            "Content-Length": "\(byteCount)"
-        ]
+        var extraHeaders = safeCustomHeaders
         let storageClass = profile.s3StorageClass.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !storageClass.isEmpty && storageClass != "STANDARD" {
+        if !storageClass.isEmpty && storageClass != "STANDARD",
+           !extraHeaders.keys.contains(where: { $0.caseInsensitiveCompare("x-amz-storage-class") == .orderedSame }) {
             extraHeaders["x-amz-storage-class"] = storageClass
         }
+        extraHeaders["Content-Length"] = "\(byteCount)"
+
         let req = try signedRequest(url: url, method: "PUT", payloadSHA256Hex: payloadHash, extraHeaders: extraHeaders)
         let (data, http) = try await HTTPStreamingHelper.sendStreamedUpload(
             session: session,
@@ -335,13 +363,15 @@ public struct S3Client: RemoteTransport, Sendable {
         local: URL,
         key: String,
         fileSize: Int64,
+        customHeaders: [String: String] = [:],
         progress: @escaping @Sendable (TransferProgress) -> Void
     ) async throws {
         // 1. Initiate multipart upload
         let initURL = try endpointURL(objectKey: key, queryItems: [URLQueryItem(name: "uploads", value: nil)])
-        var initHeaders: [String: String] = [:]
+        var initHeaders = customHeaders
         let storageClass = profile.s3StorageClass.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !storageClass.isEmpty && storageClass != "STANDARD" {
+        if !storageClass.isEmpty && storageClass != "STANDARD",
+           !initHeaders.keys.contains(where: { $0.caseInsensitiveCompare("x-amz-storage-class") == .orderedSame }) {
             initHeaders["x-amz-storage-class"] = storageClass
         }
         let initReq = try signedRequest(url: initURL, method: "POST", payload: Data(), extraHeaders: initHeaders)
@@ -736,11 +766,22 @@ public struct S3Client: RemoteTransport, Sendable {
             req.setValue(securityToken, forHTTPHeaderField: "X-Amz-Security-Token")
             headersToSign["x-amz-security-token"] = securityToken
         }
-        for (k, v) in extraHeaders {
-            req.setValue(v, forHTTPHeaderField: k)
-            let lower = k.lowercased()
+        let protectedSigningHeaders: Set<String> = [
+            "host",
+            "authorization",
+            "x-amz-date",
+            "x-amz-content-sha256",
+            "x-amz-security-token"
+        ]
+        for (k, v) in extraHeaders.sorted(by: { $0.key.localizedCompare($1.key) == .orderedAscending }) {
+            let trimmedKey = k.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+            guard CloudHeaderSanitizer.isValidRFCFieldName(trimmedKey) else { continue }
+            let lower = trimmedKey.lowercased()
+            guard !protectedSigningHeaders.contains(lower) else { continue }
+            let safeValue = CloudHeaderSanitizer.sanitizeValue(v)
+            req.setValue(safeValue, forHTTPHeaderField: trimmedKey)
             if lower.hasPrefix("x-amz-") || lower == "content-type" || lower == "content-md5" {
-                headersToSign[lower] = v.trimmingCharacters(in: .whitespaces)
+                headersToSign[lower] = Self.canonicalHeaderValue(safeValue)
             }
         }
         req.setValue(hostHeader, forHTTPHeaderField: "Host")
@@ -838,6 +879,12 @@ public struct S3Client: RemoteTransport, Sendable {
         f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
         return f
     }()
+
+    static func canonicalHeaderValue(_ value: String) -> String {
+        value
+            .split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .joined(separator: " ")
+    }
 
     static func formatAMZDate(_ date: Date) -> String {
         amzDateLock.lock()

@@ -1013,10 +1013,12 @@ struct SettingsView: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var store: RulesAndTranscriptStore
     @ObservedObject private var filesPrefs = FilesPreferencesStore.shared
+    @ObservedObject private var v6Store: TransmitV6UIStore
 
     init(workspace: Workspace) {
         self.workspace = workspace
         self._store = ObservedObject(wrappedValue: workspace.rulesAndTranscriptStore)
+        self._v6Store = ObservedObject(wrappedValue: workspace.v6UIStore)
     }
 
     var body: some View {
@@ -1026,9 +1028,14 @@ struct SettingsView: View {
                     Label(L10n.tr("通用", "General"), systemImage: "gearshape")
                 }
 
-            TransfersSettingsTab(workspace: workspace, store: store, filesPrefs: filesPrefs)
+            TransfersSettingsTab(workspace: workspace, store: store, filesPrefs: filesPrefs, v6Store: v6Store)
                 .tabItem {
                     Label(L10n.tr("传输", "Transfers"), systemImage: "arrow.up.arrow.down.circle")
+                }
+
+            NetworkAndCloudSettingsTab(workspace: workspace, v6Store: v6Store)
+                .tabItem {
+                    Label(L10n.tr("网络与云端", "Network & Cloud"), systemImage: "network")
                 }
 
             RulesSettingsTab(store: store)
@@ -1051,7 +1058,7 @@ struct SettingsView: View {
                     Label(L10n.tr("更新", "Updates"), systemImage: "arrow.down.app")
                 }
         }
-        .frame(width: 720, height: 560)
+        .frame(width: 760, height: 580)
     }
 }
 
@@ -1134,6 +1141,15 @@ private struct TransfersSettingsTab: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var store: RulesAndTranscriptStore
     @ObservedObject var filesPrefs: FilesPreferencesStore
+    @ObservedObject var v6Store: TransmitV6UIStore
+
+    private var proxyStatusText: String {
+        let draft = v6Store.proxyDraft
+        if draft.enabled && !draft.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "\(draft.kind.displayTitle) · \(draft.host.trimmingCharacters(in: .whitespacesAndNewlines)):\(draft.port)"
+        }
+        return L10n.tr("直连（未启用代理）", "Direct (Proxy Disabled)")
+    }
 
     var body: some View {
         Form {
@@ -1212,8 +1228,65 @@ private struct TransfersSettingsTab: View {
                     isOn: $filesPrefs.playSoundOnTransferComplete
                 )
             }
+
+            Section(L10n.tr("网络与云端策略", "Network & Cloud Policy")) {
+                LabeledContent(L10n.tr("代理配置", "Network Proxy")) {
+                    Text(proxyStatusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                LabeledContent(L10n.tr("TCP Keep-Alive", "TCP Keep-Alive")) {
+                    Text(v6Store.proxyDraft.tcpKeepAliveEnabled
+                         ? L10n.tr("已开启（\(v6Store.proxyDraft.tcpKeepIdleSeconds)s / \(v6Store.proxyDraft.tcpKeepIntervalSeconds)s）",
+                                   "Enabled (\(v6Store.proxyDraft.tcpKeepIdleSeconds)s / \(v6Store.proxyDraft.tcpKeepIntervalSeconds)s)")
+                         : L10n.tr("已关闭", "Disabled"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                LabeledContent(L10n.tr("云端自定义上传头规则", "Cloud Upload Header Rules")) {
+                    let activeCount = v6Store.cloudHeaderRuleDrafts.filter(\.enabled).count
+                    Text(L10n.tr("\(activeCount) 条已启用", "\(activeCount) enabled"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .formStyle(.grouped)
+    }
+}
+
+// MARK: - Tab: Network & Cloud Settings
+
+private struct NetworkAndCloudSettingsTab: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var v6Store: TransmitV6UIStore
+
+    var body: some View {
+        Form {
+            NetworkProxySettingsSection(
+                draft: $v6Store.proxyDraft,
+                currentDefaultHandlers: v6Store.currentDefaultHandlers,
+                onSetDefaultHandler: { scheme in
+                    workspace.setDefaultURLHandler(forScheme: scheme)
+                }
+            )
+
+            CloudHeaderRulesSection(
+                rules: $v6Store.cloudHeaderRuleDrafts,
+                onResetDefaults: {
+                    v6Store.resetCloudHeaderRules()
+                }
+            )
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            v6Store.reloadSettingsFromStores()
+        }
+        .onDisappear {
+            v6Store.flushProxyPasswordToKeychain()
+        }
     }
 }
 

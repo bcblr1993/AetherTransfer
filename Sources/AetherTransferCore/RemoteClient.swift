@@ -23,19 +23,39 @@ public struct RemoteClient: RemoteTransport, Sendable {
     public let credentials: Credentials
     public let speedLimitBytesPerSec: Int64?
     public let transferMode: TransferMode
+    public let proxyConfig: NetworkProxyConfig?
+    private let proxyPassword: String?
+    private let proxyStore: NetworkProxyStore
+    private let proxyCredentialAccount: String
+    private let headerRuleStore: CloudHeaderRuleStore
+    private let cloudHeaderRules: [CloudHeaderRule]?
     private let httpSession: URLSession
+    private let hasCustomHTTPSession: Bool
 
     public init(
         profile: ServerProfile,
         credentials: Credentials,
         speedLimitBytesPerSec: Int64? = nil,
-        transferMode: TransferMode? = nil
+        transferMode: TransferMode? = nil,
+        proxyConfig: NetworkProxyConfig? = nil,
+        proxyPassword: String? = nil,
+        proxyStore: NetworkProxyStore = .shared,
+        proxyCredentialAccount: String = ProxyCredentialStore.defaultAccount,
+        headerRuleStore: CloudHeaderRuleStore = .shared,
+        cloudHeaderRules: [CloudHeaderRule]? = nil
     ) {
         self.profile = profile
         self.credentials = credentials
         self.speedLimitBytesPerSec = speedLimitBytesPerSec
         self.transferMode = transferMode ?? profile.defaultTransferMode
+        self.proxyConfig = proxyConfig
+        self.proxyPassword = proxyPassword
+        self.proxyStore = proxyStore
+        self.proxyCredentialAccount = proxyCredentialAccount
+        self.headerRuleStore = headerRuleStore
+        self.cloudHeaderRules = cloudHeaderRules
         self.httpSession = .shared
+        self.hasCustomHTTPSession = false
     }
 
     internal init(
@@ -43,13 +63,26 @@ public struct RemoteClient: RemoteTransport, Sendable {
         credentials: Credentials,
         speedLimitBytesPerSec: Int64? = nil,
         transferMode: TransferMode? = nil,
-        httpSession: URLSession
+        httpSession: URLSession,
+        proxyConfig: NetworkProxyConfig? = nil,
+        proxyPassword: String? = nil,
+        proxyStore: NetworkProxyStore = .shared,
+        proxyCredentialAccount: String = ProxyCredentialStore.defaultAccount,
+        headerRuleStore: CloudHeaderRuleStore = .shared,
+        cloudHeaderRules: [CloudHeaderRule]? = nil
     ) {
         self.profile = profile
         self.credentials = credentials
         self.speedLimitBytesPerSec = speedLimitBytesPerSec
         self.transferMode = transferMode ?? profile.defaultTransferMode
+        self.proxyConfig = proxyConfig
+        self.proxyPassword = proxyPassword
+        self.proxyStore = proxyStore
+        self.proxyCredentialAccount = proxyCredentialAccount
+        self.headerRuleStore = headerRuleStore
+        self.cloudHeaderRules = cloudHeaderRules
         self.httpSession = httpSession
+        self.hasCustomHTTPSession = true
     }
 
     public static func fingerprint(_ key: String) -> String {
@@ -88,20 +121,112 @@ public struct RemoteClient: RemoteTransport, Sendable {
         return trimmed
     }
 
+    internal func effectiveHTTPSession() -> URLSession {
+        if hasCustomHTTPSession {
+            return httpSession
+        }
+        let resolved = resolvedProxySettings()
+        return ProxyURLSessionFactory.shared.session(for: resolved.config, password: resolved.password)
+    }
+
+    public static func urlSession(
+        proxyConfig: NetworkProxyConfig? = nil,
+        proxyPassword: String? = nil,
+        proxyStore: NetworkProxyStore = .shared,
+        proxyCredentialAccount: String = ProxyCredentialStore.defaultAccount
+    ) -> URLSession {
+        let config = proxyConfig ?? proxyStore.load()
+        guard config.isProxyActive else { return .shared }
+        let password = proxyPassword ?? ((try? ProxyCredentialStore.load(account: proxyCredentialAccount)) ?? "")
+        return ProxyURLSessionFactory.shared.session(for: config, password: password)
+    }
+
+    internal func resolvedCloudUploadHeaders(for remotePath: String) -> [String: String] {
+        let rules = cloudHeaderRules ?? headerRuleStore.loadRules()
+        return CloudHeaderSanitizer.resolveHeaders(rules: rules, for: remotePath).headers
+    }
+
     private func httpTransport() -> (any RemoteTransport)? {
+        let session = effectiveHTTPSession()
         switch profile.protocolKind {
         case .webdav, .webdavs:
-            return WebDAVClient(profile: profile, credentials: credentials, session: httpSession, speedLimitBytesPerSec: speedLimitBytesPerSec)
+            return WebDAVClient(profile: profile, credentials: credentials, session: session, speedLimitBytesPerSec: speedLimitBytesPerSec)
         case .s3:
-            return S3Client(profile: profile, credentials: credentials, session: httpSession, speedLimitBytesPerSec: speedLimitBytesPerSec)
+            return S3Client(profile: profile, credentials: credentials, session: session, speedLimitBytesPerSec: speedLimitBytesPerSec)
         case .b2:
-            return B2Client(profile: profile, credentials: credentials, session: httpSession, speedLimitBytesPerSec: speedLimitBytesPerSec)
+            return B2Client(profile: profile, credentials: credentials, session: session, speedLimitBytesPerSec: speedLimitBytesPerSec)
         case .azureBlob:
-            return AzureBlobClient(profile: profile, credentials: credentials, session: httpSession, speedLimitBytesPerSec: speedLimitBytesPerSec)
+            return AzureBlobClient(profile: profile, credentials: credentials, session: session, speedLimitBytesPerSec: speedLimitBytesPerSec)
         case .openstackSwift:
-            return SwiftStorageClient(profile: profile, credentials: credentials, session: httpSession, speedLimitBytesPerSec: speedLimitBytesPerSec)
+            return SwiftStorageClient(profile: profile, credentials: credentials, session: session, speedLimitBytesPerSec: speedLimitBytesPerSec)
         case .sftp, .ftp, .ftps, .ftpsExplicit:
             return nil
+        }
+    }
+
+    internal func resolvedProxySettings() -> (config: NetworkProxyConfig, password: String) {
+        let config = proxyConfig ?? proxyStore.load()
+        guard config.isProxyActive else {
+            return (config, "")
+        }
+        if let proxyPassword {
+            return (config, proxyPassword)
+        }
+        let loaded = (try? ProxyCredentialStore.load(account: proxyCredentialAccount)) ?? ""
+        return (config, loaded)
+    }
+
+    internal static func sanitizeErrorMessage(_ message: String, proxyPassword: String?) -> String {
+        var sanitized = TranscriptRedactor.sanitize(message)
+        if let proxyPassword, !proxyPassword.isEmpty {
+            sanitized = sanitized.replacingOccurrences(of: proxyPassword, with: "[REDACTED]")
+        }
+        return sanitized
+    }
+
+    private static func applyProxyOptions(
+        to request: OpaquePointer,
+        config: NetworkProxyConfig,
+        password: String
+    ) throws {
+        let proxyActive = config.isProxyActive
+        let host = proxyActive ? config.trimmedHost : ""
+        let username = proxyActive ? config.trimmedUsername : ""
+        let effectivePassword = proxyActive ? password : ""
+        let noProxy = proxyActive ? (config.curlNoProxyValue ?? "") : ""
+        let port = proxyActive ? Int32(config.effectivePort) : 0
+        let keepAliveEnabled: Int32 = config.tcpKeepAliveEnabled ? 1 : 0
+        let keepIdle = Int32(config.clampedKeepIdleSeconds)
+        let keepInterval = Int32(config.clampedKeepIntervalSeconds)
+
+        let result: Int32 = host.withCString { hostPtr in
+            username.withCString { userPtr in
+                effectivePassword.withCString { passPtr in
+                    noProxy.withCString { noProxyPtr in
+                        var options = ct_proxy_options_t(
+                            enabled: proxyActive ? 1 : 0,
+                            type: config.kind.curlProxyType,
+                            host: proxyActive ? hostPtr : nil,
+                            port: port,
+                            username: username.isEmpty ? nil : userPtr,
+                            password: effectivePassword.isEmpty ? nil : passPtr,
+                            no_proxy: noProxy.isEmpty ? nil : noProxyPtr,
+                            tcp_keepalive_enabled: keepAliveEnabled,
+                            tcp_keepidle_seconds: keepIdle,
+                            tcp_keepintvl_seconds: keepInterval
+                        )
+                        return at_set_proxy_options(request, &options)
+                    }
+                }
+            }
+        }
+
+        guard result == 0 else {
+            at_destroy(request)
+            throw TransferError.remote(L10n.tr(
+                "无法配置网络代理或 TCP 保活参数。",
+                "Unable to configure network proxy or TCP keep-alive options."
+            ))
         }
     }
 
@@ -112,7 +237,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
         transferFilename: String? = nil,
         offset: Int64? = nil,
         rangeEnd: Int64 = -1,
-        expectedTotal: Int64 = -1
+        expectedTotal: Int64 = -1,
+        resolvedProxy: (config: NetworkProxyConfig, password: String)? = nil
     ) throws -> OpaquePointer {
         let url = try profile.url(path: path, directory: directory)
         let request = url.withCString { url in profile.username.withCString { user in credentials.password.withCString { password in
@@ -169,6 +295,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
                 throw TransferError.remote("无法设置传输窗口。")
             }
         }
+        let proxySettings = resolvedProxy ?? resolvedProxySettings()
+        try Self.applyProxyOptions(to: request, config: proxySettings.config, password: proxySettings.password)
         return request
     }
 
@@ -211,6 +339,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws -> (output: String, fileTime: Int64) {
         try Task.checkCancellation()
+        let resolvedProxy = resolvedProxySettings()
+        let proxySecret = resolvedProxy.password
         let request = try createConfiguredRequest(
             path: path,
             directory: directory,
@@ -218,7 +348,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
             transferFilename: transferFilename,
             offset: offset,
             rangeEnd: rangeEnd,
-            expectedTotal: expectedTotal
+            expectedTotal: expectedTotal,
+            resolvedProxy: resolvedProxy
         )
         let box = RequestBox(pointer: request, callback: progress)
         return try await withTaskCancellationHandler {
@@ -237,7 +368,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
                     if !key.isEmpty && key != profile.trustedHostKey {
                         throw TransferError.hostKeyRequired(key: key, changed: profile.trustedHostKey != nil)
                     }
-                    throw TransferError.remote(String(cString: at_error(box.pointer)))
+                    let rawError = String(cString: at_error(box.pointer))
+                    throw TransferError.remote(Self.sanitizeErrorMessage(rawError, proxyPassword: proxySecret))
                 }
                 let output = String(cString: at_result(box.pointer))
                 let fileTime = at_file_time(box.pointer)
@@ -322,14 +454,58 @@ public struct RemoteClient: RemoteTransport, Sendable {
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws {
         if let transport = httpTransport() {
-            try await transport.upload(
-                local,
-                to: remote,
-                overwrite: overwrite,
-                offset: offset,
-                stagingRemotePath: stagingRemotePath,
-                progress: progress
-            )
+            let customHeaders = resolvedCloudUploadHeaders(for: remote)
+            switch transport {
+            case let s3 as S3Client:
+                try await s3.upload(
+                    local,
+                    to: remote,
+                    overwrite: overwrite,
+                    offset: offset,
+                    stagingRemotePath: stagingRemotePath,
+                    customHeaders: customHeaders,
+                    progress: progress
+                )
+            case let b2 as B2Client:
+                try await b2.upload(
+                    local,
+                    to: remote,
+                    overwrite: overwrite,
+                    offset: offset,
+                    stagingRemotePath: stagingRemotePath,
+                    customHeaders: customHeaders,
+                    progress: progress
+                )
+            case let azure as AzureBlobClient:
+                try await azure.upload(
+                    local,
+                    to: remote,
+                    overwrite: overwrite,
+                    offset: offset,
+                    stagingRemotePath: stagingRemotePath,
+                    customHeaders: customHeaders,
+                    progress: progress
+                )
+            case let swift as SwiftStorageClient:
+                try await swift.upload(
+                    local,
+                    to: remote,
+                    overwrite: overwrite,
+                    offset: offset,
+                    stagingRemotePath: stagingRemotePath,
+                    customHeaders: customHeaders,
+                    progress: progress
+                )
+            default:
+                try await transport.upload(
+                    local,
+                    to: remote,
+                    overwrite: overwrite,
+                    offset: offset,
+                    stagingRemotePath: stagingRemotePath,
+                    progress: progress
+                )
+            }
             return
         }
 
@@ -392,7 +568,7 @@ public struct RemoteClient: RemoteTransport, Sendable {
             return try await S3Client(
                 profile: profile,
                 credentials: credentials,
-                session: httpSession,
+                session: effectiveHTTPSession(),
                 speedLimitBytesPerSec: speedLimitBytesPerSec
             ).listRecursive(remotePath)
         }
@@ -475,7 +651,7 @@ public struct RemoteClient: RemoteTransport, Sendable {
             return try await B2Client(
                 profile: profile,
                 credentials: credentials,
-                session: httpSession,
+                session: effectiveHTTPSession(),
                 speedLimitBytesPerSec: speedLimitBytesPerSec
             ).presignedURL(for: remotePath, expiresIn: seconds)
         }
@@ -507,7 +683,14 @@ public struct RemoteClient: RemoteTransport, Sendable {
                 "Raw commands are not supported for \(profile.protocolKind.title)."
             ))
         }
-        let request = try createConfiguredRequest(path: path, directory: true, mode: 3)
+        let resolvedProxy = resolvedProxySettings()
+        let proxySecret = resolvedProxy.password
+        let request = try createConfiguredRequest(
+            path: path,
+            directory: true,
+            mode: 3,
+            resolvedProxy: resolvedProxy
+        )
         let box = RequestBox(pointer: request, callback: { _ in })
         return try await withTaskCancellationHandler {
             try await Task.detached {
@@ -530,17 +713,17 @@ public struct RemoteClient: RemoteTransport, Sendable {
                         let combined = rawOutput.isEmpty ? rawError : rawOutput
                         return RawCommandResult(
                             command: sanitizedCommand,
-                            output: TranscriptRedactor.sanitize(combined),
+                            output: Self.sanitizeErrorMessage(combined, proxyPassword: proxySecret),
                             succeeded: false
                         )
                     }
-                    throw TransferError.remote(TranscriptRedactor.sanitize(rawError))
+                    throw TransferError.remote(Self.sanitizeErrorMessage(rawError, proxyPassword: proxySecret))
                 }
 
                 let outputText = rawOutput.isEmpty ? rawError : rawOutput
                 return RawCommandResult(
                     command: sanitizedCommand,
-                    output: TranscriptRedactor.sanitize(outputText),
+                    output: Self.sanitizeErrorMessage(outputText, proxyPassword: proxySecret),
                     succeeded: true
                 )
             }.value

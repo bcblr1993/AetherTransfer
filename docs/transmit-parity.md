@@ -2,6 +2,19 @@
 
 依据：本机 Transmit 协议菜单与 Panic 官方功能/协议文档（2026-10-07）。目标是等价的文件传输工作流，使用自己的品牌、代码与原生 macOS 26 Liquid Glass 设计。
 
+## 已完成对齐（v0.6.0 Option C 图标与 Transmit 5 进阶对齐）
+
+- **Option C Glacier Light 连续圆角应用图标**：
+  - `website_content/apps/aethertransfer/media/icon.png` 升级为 1024×1024 透明 RGBA 连续圆角矩形（`squircle` + 柔光投影），并由 `scripts/create_icon.swift` 统一生成应用 `AppIcon.icns`。
+- **全局网络代理、TCP Keep-Alive 与默认 FTP/SFTP 客户端（`NetworkProxyConfig.swift`）**：
+  - 支持在「设置 → 网络与云端」配置全局 HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5h（远程 DNS）代理、绕过主机列表与 Keychain 代理密码（`ProxyCredentialStore`），以及 TCP Keep-Alive（`tcpKeepAliveEnabled`、`tcpKeepIdleSeconds`、`tcpKeepIntervalSeconds`），同时打通 `CTransfer`（libcurl）与 `URLSession` 云客户端（`ProxyURLSessionFactory` / `RemoteClient.urlSession()`），并在错误文本中自动脱敏代理凭据。
+  - 支持将 AetherTransfer 注册为系统默认 `ftp://` 与 `sftp://` URL 处理应用（`NSWorkspace.shared.setDefaultApplication(at:toOpenURLsWithScheme:)`）。
+- **规则化云存储自定义上传请求头（`CloudUploadHeaders.swift`）**：
+  - 支持按 Glob 模式为 S3 / R2 / MinIO、Backblaze B2、Azure Blob 与 OpenStack Swift 上传附加自定义 HTTP 头（如 `Cache-Control`、`x-amz-acl` 等）；`CloudHeaderSanitizer` 执行 RFC 9110 字段名校验、剥离 CR/LF/NUL 字节，并拦截 `Authorization`、`Host`、`Content-Length`、`X-Amz-*`、`X-Auth-Token` 等关键签名/传输头。
+- **非阻塞文件对比与访达原生集成（`FileDiffEngine.swift` / `Workspace+TransmitV6.swift` / `TransmitV6SheetsView.swift`）**：
+  - 新增 `FileCompareSheet`（`对比文件…` / `⌥⌘=`），在后台线程执行文本逐行 diff（支持 Unified Patch 导出）或 2 MB 上限下的二进制 SHA-256 与字节对比，并在远程对比结束后自动清理临时下载文件。
+  - 文件列表与右键菜单新增本地访达标签彩色圆点与 `标签 >`（`.tagNamesKey`）、`打开方式 >`（`NSWorkspace.shared.urlsForApplications(toOpen:)` + `其他…`）以及系统原生 `共享…`（`NSSharingServicePicker`）。
+
 ## 已完成对齐（v0.5.0 原生工作流深度补全）
 
 - **2×2 上传/下载冲突矩阵与出错策略（`ConflictPolicy.swift`）**：
@@ -92,7 +105,8 @@
 4. 深度工作流对齐：FTP Active/Passive & ASCII/Binary、Raw FTP/SFTP 控制台、S3 预设 / `ListBuckets` / AWS STS `AssumeRole` + MFA、跨客户端书签导入、防 Zip-Slip 解压、编辑器查找替换与多编码、高级同步（时差补偿/干跑/CSV）、Files 偏好设置、View Options、断连守护与菜单快捷键。（已完成 `v0.3.0`）
 5. Transmit 5 界面重塑与原生架构对齐：零侧边栏 38pt 统一标题栏标签页与四枚单色工具按钮、原生 `NSOutlineView` 三列树形文件浏览器、28pt 窗格头栏与 Places 栏、高密度 Server Outline（Bonjour + 连接历史）、`⇅` Transfers 弹出面板与 0 字节暂存清理。（已完成 `v0.4.0`）
 6. Transmit 5 原生工作流深度补全：2×2 上传/下载冲突矩阵（含 Resume/Merge）、`CertificateInspector` TLS/SSH 指纹检查、DockSend 与自定义图标、标签页复制/命名样式、`Move To…`/访达显示、`24pt` 活动栏与独立传输/日志窗口。（已完成 `v0.5.0`）
-7. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
+7. Option C Glacier Light 图标、全局网络代理与 TCP Keep-Alive、规则化云上传请求头、非阻塞文件对比（`⌥⌘=`）、本地访达标签、`Open With`、`Share…` 与默认 FTP/SFTP 客户端设置。（已完成 `v0.6.0`）
+8. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
 
 参考：
 - https://help.panic.com/transmit/transmit5/features/

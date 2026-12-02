@@ -46,6 +46,15 @@ struct OutlineFileActionCallbacks {
     var onRefresh: (() -> Void)?
     var onToggleHiddenFiles: (() -> Void)?
     var onPinFolderToPlaces: ((FileEntry?, String) -> Void)?
+    var canCompare: (([FileEntry]) -> Bool)?
+    var onCompare: (([FileEntry]) -> Void)?
+    var applicationsForEntries: (([FileEntry]) -> [URL])?
+    var onOpenWithApp: (([FileEntry], URL) -> Void)?
+    var onOpenWithOtherApp: (([FileEntry]) -> Void)?
+    var finderTagsForEntries: (([FileEntry]) -> Set<FinderTagOption>)?
+    var onToggleFinderTag: ((FinderTagOption, [FileEntry]) -> Void)?
+    var onClearFinderTags: (([FileEntry]) -> Void)?
+    var onShare: (([FileEntry], NSView?, NSRect?) -> Void)?
 
     init(
         transferOppositeTitle: String? = nil,
@@ -71,7 +80,16 @@ struct OutlineFileActionCallbacks {
         onDelete: (([FileEntry]) -> Void)? = nil,
         onRefresh: (() -> Void)? = nil,
         onToggleHiddenFiles: (() -> Void)? = nil,
-        onPinFolderToPlaces: ((FileEntry?, String) -> Void)? = nil
+        onPinFolderToPlaces: ((FileEntry?, String) -> Void)? = nil,
+        canCompare: (([FileEntry]) -> Bool)? = nil,
+        onCompare: (([FileEntry]) -> Void)? = nil,
+        applicationsForEntries: (([FileEntry]) -> [URL])? = nil,
+        onOpenWithApp: (([FileEntry], URL) -> Void)? = nil,
+        onOpenWithOtherApp: (([FileEntry]) -> Void)? = nil,
+        finderTagsForEntries: (([FileEntry]) -> Set<FinderTagOption>)? = nil,
+        onToggleFinderTag: ((FinderTagOption, [FileEntry]) -> Void)? = nil,
+        onClearFinderTags: (([FileEntry]) -> Void)? = nil,
+        onShare: (([FileEntry], NSView?, NSRect?) -> Void)? = nil
     ) {
         self.transferOppositeTitle = transferOppositeTitle
         self.canTransferOpposite = canTransferOpposite
@@ -97,6 +115,15 @@ struct OutlineFileActionCallbacks {
         self.onRefresh = onRefresh
         self.onToggleHiddenFiles = onToggleHiddenFiles
         self.onPinFolderToPlaces = onPinFolderToPlaces
+        self.canCompare = canCompare
+        self.onCompare = onCompare
+        self.applicationsForEntries = applicationsForEntries
+        self.onOpenWithApp = onOpenWithApp
+        self.onOpenWithOtherApp = onOpenWithOtherApp
+        self.finderTagsForEntries = finderTagsForEntries
+        self.onToggleFinderTag = onToggleFinderTag
+        self.onClearFinderTags = onClearFinderTags
+        self.onShare = onShare
     }
 }
 
@@ -116,6 +143,7 @@ struct OutlineFileTableView: NSViewRepresentable {
     let foldersFirst: Bool
     @Binding var showPermissionsColumn: Bool
     @Binding var showKindColumn: Bool
+    let finderTagsRevision: Int
     let callbacks: OutlineFileActionCallbacks
     let onSortChange: (FileSortField) -> Void
     let onFocusPane: () -> Void
@@ -139,6 +167,7 @@ struct OutlineFileTableView: NSViewRepresentable {
         foldersFirst: Bool = true,
         showPermissionsColumn: Binding<Bool>,
         showKindColumn: Binding<Bool>,
+        finderTagsRevision: Int = 0,
         callbacks: OutlineFileActionCallbacks = OutlineFileActionCallbacks(),
         onSortChange: @escaping (FileSortField) -> Void,
         onFocusPane: @escaping () -> Void,
@@ -161,6 +190,7 @@ struct OutlineFileTableView: NSViewRepresentable {
         self.foldersFirst = foldersFirst
         self._showPermissionsColumn = showPermissionsColumn
         self._showKindColumn = showKindColumn
+        self.finderTagsRevision = finderTagsRevision
         self.callbacks = callbacks
         self.onSortChange = onSortChange
         self.onFocusPane = onFocusPane
@@ -317,11 +347,72 @@ fileprivate final class AetherOutlineView: NSOutlineView {
 // MARK: - Custom Cell Views
 
 @MainActor
+private final class FinderTagDotsNSView: NSView {
+    private var tags: [FinderTagOption] = []
+    private var widthConstraint: NSLayoutConstraint?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        let wc = widthAnchor.constraint(equalToConstant: 0)
+        wc.isActive = true
+        widthConstraint = wc
+        heightAnchor.constraint(equalToConstant: 12).isActive = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
+    func update(tags: [FinderTagOption]) {
+        let limited = Array(tags.prefix(3))
+        guard limited != self.tags else { return }
+        self.tags = limited
+        isHidden = limited.isEmpty
+        let dotDiameter: CGFloat = 8
+        let step: CGFloat = 6
+        widthConstraint?.constant = limited.isEmpty ? 0 : dotDiameter + CGFloat(max(0, limited.count - 1)) * step
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard !tags.isEmpty else { return }
+        let diameter: CGFloat = 8
+        let step: CGFloat = 6
+        let y = (bounds.height - diameter) * 0.5
+        for (index, tag) in tags.enumerated() {
+            let rect = NSRect(x: CGFloat(index) * step, y: y, width: diameter, height: diameter)
+            let path = NSBezierPath(ovalIn: rect)
+            Self.nsColor(for: tag).setFill()
+            path.fill()
+            NSColor.windowBackgroundColor.withAlphaComponent(0.75).setStroke()
+            path.lineWidth = 0.8
+            path.stroke()
+        }
+    }
+
+    static func nsColor(for tag: FinderTagOption) -> NSColor {
+        switch tag {
+        case .red: return .systemRed
+        case .orange: return .systemOrange
+        case .yellow: return .systemYellow
+        case .green: return .systemGreen
+        case .blue: return .systemBlue
+        case .purple: return .systemPurple
+        case .gray: return .systemGray
+        }
+    }
+}
+
+@MainActor
 private final class OutlineNameCellView: NSTableCellView {
     let iconView = NSImageView()
     let symlinkBadgeView = NSImageView()
     let nameLabel = NSTextField(labelWithString: "")
+    let tagDotsView = FinderTagDotsNSView()
     let spinner = NSProgressIndicator()
+    var representedPath: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -358,6 +449,7 @@ private final class OutlineNameCellView: NSTableCellView {
         addSubview(iconView)
         addSubview(symlinkBadgeView)
         addSubview(nameLabel)
+        addSubview(tagDotsView)
         addSubview(spinner)
 
         self.imageView = iconView
@@ -376,7 +468,10 @@ private final class OutlineNameCellView: NSTableCellView {
 
             nameLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
             nameLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: spinner.leadingAnchor, constant: -4),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: tagDotsView.leadingAnchor, constant: -4),
+
+            tagDotsView.trailingAnchor.constraint(equalTo: spinner.leadingAnchor, constant: -4),
+            tagDotsView.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             spinner.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -385,16 +480,22 @@ private final class OutlineNameCellView: NSTableCellView {
         ])
     }
 
-    func configure(with node: OutlineFileNode, icon: NSImage) {
+    func configure(with node: OutlineFileNode, icon: NSImage, finderTags: [FinderTagOption]) {
+        representedPath = node.entry.path
         iconView.image = icon
         symlinkBadgeView.isHidden = !node.entry.isSymbolicLink
         nameLabel.stringValue = node.entry.name
         nameLabel.toolTip = node.entry.path
+        tagDotsView.update(tags: finderTags)
         if node.isLoading {
             spinner.startAnimation(nil)
         } else {
             spinner.stopAnimation(nil)
         }
+    }
+
+    func updateFinderTags(_ finderTags: [FinderTagOption]) {
+        tagDotsView.update(tags: finderTags)
     }
 }
 
@@ -521,6 +622,7 @@ extension OutlineFileTableView {
         private var lastSortField: FileSortField = .name
         private var lastSortAscending: Bool = true
         private var lastFoldersFirst: Bool = true
+        private var lastFinderTagsRevision: Int = 0
 
         private var isProgrammaticUpdate = false
         private let iconCache = NSCache<NSString, NSImage>()
@@ -627,6 +729,7 @@ extension OutlineFileTableView {
             lastSortField = view.sortField
             lastSortAscending = view.sortAscending
             lastFoldersFirst = view.foldersFirst
+            lastFinderTagsRevision = view.finderTagsRevision
             lastEntriesSignature = view.entries.map(EntrySnapshot.init)
 
             rebuildTreePreservingNodes(entries: view.entries)
@@ -646,6 +749,7 @@ extension OutlineFileTableView {
             let previousSortField = lastSortField
             let previousSortAscending = lastSortAscending
             let previousFoldersFirst = lastFoldersFirst
+            let previousTagsRevision = lastFinderTagsRevision
             let newSnapshots = view.entries.map(EntrySnapshot.init)
 
             parent = view
@@ -656,6 +760,7 @@ extension OutlineFileTableView {
             let sortChanged = previousSortField != view.sortField
                 || previousSortAscending != view.sortAscending
                 || previousFoldersFirst != view.foldersFirst
+            let tagsChanged = previousTagsRevision != view.finderTagsRevision
 
             let columnsChanged = syncColumnVisibility()
             syncSortDescriptors()
@@ -669,6 +774,7 @@ extension OutlineFileTableView {
                 lastSortField = view.sortField
                 lastSortAscending = view.sortAscending
                 lastFoldersFirst = view.foldersFirst
+                lastFinderTagsRevision = view.finderTagsRevision
                 rebuildTreePreservingNodes(entries: view.entries)
                 isProgrammaticUpdate = true
                 outlineView?.reloadData()
@@ -687,6 +793,7 @@ extension OutlineFileTableView {
                 lastSortField = view.sortField
                 lastSortAscending = view.sortAscending
                 lastFoldersFirst = view.foldersFirst
+                lastFinderTagsRevision = view.finderTagsRevision
 
                 if previousShowHidden != view.showHidden {
                     handleShowHiddenChanged()
@@ -695,6 +802,12 @@ extension OutlineFileTableView {
                 rebuildTreePreservingNodes(entries: view.entries)
                 reloadPreservingExpansionAndSelection()
             } else {
+                if tagsChanged {
+                    lastFinderTagsRevision = view.finderTagsRevision
+                    if let ov = outlineView, ov.numberOfRows > 0 {
+                        ov.reloadData(forRowIndexes: IndexSet(integersIn: 0..<ov.numberOfRows), columnIndexes: IndexSet(integer: 0))
+                    }
+                }
                 applySelectionFromSwiftUI()
             }
 
@@ -1079,11 +1192,33 @@ extension OutlineFileTableView {
                             onOpenDefault([entry])
                         })
                     }
+                    if let openWithItem = buildOpenWithMenuItem(for: [entry], callbacks: callbacks) {
+                        menu.addItem(openWithItem)
+                    }
                     if let onReveal = callbacks.onRevealInFinder {
                         menu.addItem(OutlineClosureMenuItem(title: L10n.tr("在访达中显示", "Reveal in Finder")) {
                             onReveal([entry])
                         })
                     }
+                }
+
+                if !entry.isDirectory, let onCompare = callbacks.onCompare {
+                    let compareItem = OutlineClosureMenuItem(title: L10n.tr("对比文件…", "Compare…")) {
+                        onCompare([entry])
+                    }
+                    compareItem.isEnabled = callbacks.canCompare?([entry]) ?? true
+                    menu.addItem(compareItem)
+                }
+
+                if !parent.isRemote, let tagsItem = buildTagsMenuItem(for: [entry], callbacks: callbacks) {
+                    menu.addItem(tagsItem)
+                }
+
+                if let onShare = callbacks.onShare {
+                    let anchorRect = clickedRow >= 0 ? outlineView.rect(ofRow: clickedRow) : nil
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("共享…", "Share…")) { [weak outlineView] in
+                        onShare([entry], outlineView, anchorRect)
+                    })
                 }
 
                 menu.addItem(.separator())
@@ -1160,9 +1295,30 @@ extension OutlineFileTableView {
                         onMove(targets)
                     })
                 }
-                if !parent.isRemote, let onReveal = callbacks.onRevealInFinder {
-                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("在访达中显示", "Reveal in Finder")) {
-                        onReveal(targets)
+                if targets.filter({ !$0.isDirectory }).count == 2, let onCompare = callbacks.onCompare {
+                    let compareItem = OutlineClosureMenuItem(title: L10n.tr("对比所选 2 个文件…", "Compare Selected Files…")) {
+                        onCompare(targets)
+                    }
+                    compareItem.isEnabled = callbacks.canCompare?(targets) ?? true
+                    menu.addItem(compareItem)
+                }
+                if !parent.isRemote {
+                    if let openWithItem = buildOpenWithMenuItem(for: targets, callbacks: callbacks) {
+                        menu.addItem(openWithItem)
+                    }
+                    if let tagsItem = buildTagsMenuItem(for: targets, callbacks: callbacks) {
+                        menu.addItem(tagsItem)
+                    }
+                    if let onReveal = callbacks.onRevealInFinder {
+                        menu.addItem(OutlineClosureMenuItem(title: L10n.tr("在访达中显示", "Reveal in Finder")) {
+                            onReveal(targets)
+                        })
+                    }
+                }
+                if let onShare = callbacks.onShare {
+                    let anchorRect = clickedRow >= 0 ? outlineView.rect(ofRow: clickedRow) : nil
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("共享…", "Share…")) { [weak outlineView] in
+                        onShare(targets, outlineView, anchorRect)
                     })
                 }
 
@@ -1210,6 +1366,88 @@ extension OutlineFileTableView {
             }
 
             return menu.items.isEmpty ? nil : menu
+        }
+
+        private func buildOpenWithMenuItem(
+            for entries: [FileEntry],
+            callbacks: OutlineFileActionCallbacks
+        ) -> NSMenuItem? {
+            guard callbacks.onOpenWithApp != nil || callbacks.onOpenWithOtherApp != nil else { return nil }
+            let submenu = NSMenu()
+            submenu.autoenablesItems = false
+
+            let apps = callbacks.applicationsForEntries?(entries) ?? []
+            if let onOpenWithApp = callbacks.onOpenWithApp {
+                for (idx, appURL) in apps.enumerated() {
+                    let baseTitle = appURL.deletingPathExtension().lastPathComponent
+                    let title = idx == 0 ? "\(baseTitle) (\(L10n.tr("默认", "Default")))" : baseTitle
+                    let appItem = OutlineClosureMenuItem(title: title) {
+                        onOpenWithApp(entries, appURL)
+                    }
+                    let appIcon = NSWorkspace.shared.icon(forFile: appURL.path)
+                    appIcon.size = NSSize(width: 16, height: 16)
+                    appItem.image = appIcon
+                    submenu.addItem(appItem)
+                }
+            }
+            if !apps.isEmpty && callbacks.onOpenWithOtherApp != nil {
+                submenu.addItem(.separator())
+            }
+            if let onOther = callbacks.onOpenWithOtherApp {
+                submenu.addItem(OutlineClosureMenuItem(title: L10n.tr("其他…", "Other…")) {
+                    onOther(entries)
+                })
+            }
+
+            let rootItem = NSMenuItem(title: L10n.tr("打开方式", "Open With"), action: nil, keyEquivalent: "")
+            rootItem.submenu = submenu
+            return rootItem
+        }
+
+        private func buildTagsMenuItem(
+            for entries: [FileEntry],
+            callbacks: OutlineFileActionCallbacks
+        ) -> NSMenuItem? {
+            guard let onToggleTag = callbacks.onToggleFinderTag else { return nil }
+            let submenu = NSMenu()
+            submenu.autoenablesItems = false
+            let activeTags = callbacks.finderTagsForEntries?(entries) ?? []
+
+            for tag in FinderTagOption.allCases {
+                let tagItem = OutlineClosureMenuItem(title: tag.localizedTitle) {
+                    onToggleTag(tag, entries)
+                }
+                tagItem.state = activeTags.contains(tag) ? .on : .off
+                tagItem.image = Self.tagSwatchImage(for: tag)
+                submenu.addItem(tagItem)
+            }
+
+            if let onClear = callbacks.onClearFinderTags {
+                submenu.addItem(.separator())
+                let clearItem = OutlineClosureMenuItem(title: L10n.tr("清除所有标签", "Clear All Tags")) {
+                    onClear(entries)
+                }
+                clearItem.isEnabled = !activeTags.isEmpty
+                submenu.addItem(clearItem)
+            }
+
+            let rootItem = NSMenuItem(title: L10n.tr("访达标签", "Tags"), action: nil, keyEquivalent: "")
+            rootItem.submenu = submenu
+            return rootItem
+        }
+
+        private static func tagSwatchImage(for tag: FinderTagOption) -> NSImage {
+            let size = NSSize(width: 10, height: 10)
+            return NSImage(size: size, flipped: false) { rect in
+                let circleRect = rect.insetBy(dx: 0.5, dy: 0.5)
+                let path = NSBezierPath(ovalIn: circleRect)
+                FinderTagDotsNSView.nsColor(for: tag).setFill()
+                path.fill()
+                NSColor.labelColor.withAlphaComponent(0.2).setStroke()
+                path.lineWidth = 0.75
+                path.stroke()
+                return true
+            }
         }
 
         // MARK: - NSOutlineViewDataSource
@@ -1457,7 +1695,18 @@ extension OutlineFileTableView {
                     let cell = (outlineView.makeView(withIdentifier: id, owner: self) as? OutlineNameCellView)
                         ?? OutlineNameCellView()
                     cell.identifier = id
-                    cell.configure(with: node, icon: icon(for: entry))
+                    let cachedTags: [FinderTagOption]? = parent.isRemote
+                        ? []
+                        : BrowserMediaCache.shared.cachedFinderTags(forLocalPath: entry.path)
+                    cell.configure(with: node, icon: icon(for: entry), finderTags: cachedTags ?? [])
+                    if !parent.isRemote && cachedTags == nil {
+                        let targetPath = entry.path
+                        Task { @MainActor [weak cell] in
+                            let loadedTags = await BrowserMediaCache.shared.finderTags(forLocalPath: targetPath)
+                            guard let cell, cell.representedPath == targetPath else { return }
+                            cell.updateFinderTags(loadedTags)
+                        }
+                    }
                     return cell
 
                 case OutlineColumnID.size:

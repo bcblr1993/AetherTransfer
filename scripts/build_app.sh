@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${VERSION:-0.5.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-2026120202}"
+VERSION="${VERSION:-0.6.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-2026120203}"
 FEED_URL="${FEED_URL:-https://github.com/bcblr1993/AetherTransfer/releases/latest/download/appcast.json}"
 ENTITLEMENTS="scripts/Entitlements.plist"
 
@@ -129,10 +129,10 @@ ZIP_SHA256=$(shasum -a 256 "$ZIP_OUT" | awk '{print $1}')
 DMG_SHA256=$(shasum -a 256 "$DMG_OUT" | awk '{print $1}')
 ZIP_SIZE=$(stat -f%z "$ZIP_OUT")
 
-cat > "outputs/SHA256SUMS.txt" <<SUMS
-${DMG_SHA256}  AetherTransfer-${VERSION}-arm64.dmg
-${ZIP_SHA256}  AetherTransfer-${VERSION}-arm64.zip
-SUMS
+(
+    cd outputs
+    LC_ALL=C shasum -a 256 AetherTransfer-*-arm64.dmg AetherTransfer-*-arm64.zip > SHA256SUMS.txt
+)
 
 cat > "outputs/appcast.json" <<JSON
 {
@@ -146,8 +146,8 @@ cat > "outputs/appcast.json" <<JSON
     "sha256": "${ZIP_SHA256}",
     "sizeBytes": ${ZIP_SIZE},
     "minimumSystemVersion": "26.0",
-    "releaseNotesZh": "AetherTransfer v${VERSION}（Transmit 5 界面重塑与原生架构对齐）：采用零侧边栏双栏工作区与 38pt 统一紧凑标题栏标签页及右上角四枚单色工具按钮（传输 ⇅、操作 ⚙️、检查器 ⓘ、搜索 🔍）；新增原生 NSOutlineView 树形文件浏览器（Name / Size / Date Modified 三列、懒加载目录展开与键盘快捷键）、28pt 紧凑窗格头栏与 Places 快捷栏、Transmit 5 高密度 Server Outline 启动台（集成 Bonjour 局域网发现、非秘密 Connection History 历史与 28pt 底部栏）、titlebar 传输进度环与 Transfers 弹出面板，以及 0 字节断点续传暂存文件自动清理。",
-    "releaseNotesEn": "AetherTransfer v${VERSION} (Transmit 5 UI Parity & Native Outline Overhaul): delivers a zero-sidebar dual-pane workspace with a 38pt unified compact titlebar tab strip and four monochrome trailing glyphs (Transfers ⇅, Actions ⚙️, Inspector ⓘ, Search 🔍); adds a native NSOutlineView 3-column tree file browser (Name / Size / Date Modified with lazy folder expansion and keyboard navigation), a 28pt compact pane header and Places bar, a high-density Server Outline launchpad (with Bonjour LAN discovery, non-secret Connection History, and a 28pt bottom bar), a titlebar transfer progress ring with Transfers popover, and orphaned 0-byte resume staging file cleanup."
+    "releaseNotesZh": "AetherTransfer v${VERSION}（Option C 冰川浅色圆角图标与 Transmit 5 全栈对齐）：采用全新 Option C Glacier Light 1024px 透明圆角矩形图标；新增网络代理（HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5h，Keychain 凭据与绕过列表）与 TCP Keep-Alive（覆盖 libcurl 与 URLSession 云客户端）；新增规则化自定义云存储上传请求头（S3 / R2 / MinIO、B2、Azure、Swift，拦截签名与敏感头）；新增非阻塞逐行文件对比与二进制 SHA-256 校验对比面板（⌥⌘=）；新增本地访达标签圆点与编辑、打开方式、原生共享面板（NSSharingServicePicker）及系统默认 FTP/SFTP 客户端设置。",
+    "releaseNotesEn": "AetherTransfer v${VERSION} (Option C Glacier Light Icon & Transmit 5 Parity): introduces the new Option C Glacier Light 1024px transparent squircle app icon; adds global Network Proxy (HTTP, HTTPS, SOCKS4, SOCKS5, SOCKS5h with Keychain credentials and bypass hosts) plus TCP Keep-Alive across libcurl and URLSession cloud clients; adds glob-based Custom Cloud Upload Header Rules for S3/R2/MinIO, B2, Azure, and Swift with strict header sanitization; adds an off-main-thread File Compare sheet (⌥⌘=) with line diff, unified patch export, and binary SHA-256 comparison; and adds local Finder Tags, Open With, native Share… (NSSharingServicePicker), and Default FTP/SFTP Client registration."
   }
 }
 JSON

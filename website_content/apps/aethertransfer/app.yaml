@@ -1,4 +1,5 @@
 name: AetherTransfer
+version: "0.6.0"
 order: 9
 repo: https://github.com/bcblr1993/AetherTransfer
 icon: ./media/icon.png
@@ -8,8 +9,8 @@ tagline:
   zh: 原生文件传输工作台，让每一步清楚可控
   en: A native file transfer workspace, clear at every step
 summary:
-  zh: "为 Apple 芯片 Mac 打造的原生文件与对象存储传输工作台。覆盖 SFTP / FTPS / FTP、WebDAV、S3 / R2、Backblaze B2、Azure Blob 与 OpenStack Swift；支持级联分栏、画廊预览、三标签检查器、规则过滤、脱敏日志与零知识加密配置同步。"
-  en: "A native file and object storage workspace for Apple silicon Macs. Supports SFTP / FTPS / FTP, WebDAV, S3 / R2, Backblaze B2, Azure Blob, and OpenStack Swift with Miller columns, Gallery preview, a 3-tab inspector, skip rules, redacted transcripts, and encrypted bookmark sync."
+  zh: "为 Apple 芯片 Mac 打造的原生文件与对象存储传输工作台。覆盖 SFTP / FTPS / FTP、WebDAV、S3 / R2、Backblaze B2、Azure Blob 与 OpenStack Swift；支持级联分栏、画廊预览、逐行文件对比、网络代理、云存储上传请求头规则、三标签检查器与零知识加密配置同步。"
+  en: "A native file and object storage workspace for Apple silicon Macs. Supports SFTP / FTPS / FTP, WebDAV, S3 / R2, Backblaze B2, Azure Blob, and OpenStack Swift with Miller columns, Gallery preview, file diffing, network proxy, cloud upload header rules, a 3-tab inspector, and encrypted bookmark sync."
 platforms:
   - id: mac
     status: available
@@ -22,8 +23,8 @@ cardStats:
   - value: "本机 / Local"
     label: { zh: Keychain 凭据 · 脱敏日志 · 无追踪, en: "Keychain · Redacted Logs · No Tracking" }
 notice:
-  zh: "0.5.0 深度补全 Transmit 5 原生工作流：上传/下载 2×2 冲突策略矩阵（含 Resume/Merge 与出错继续）、TLS 证书链与 SSH 主机指纹检查（证书详细信息…）、DockSend 程序坞拖放上传、自定义服务器图标与排列方式、标签页复制与命名样式、移动至…/访达显示、24pt 活动栏及独立传输/日志窗口。"
-  en: "Version 0.5.0 completes deep Transmit 5 native workflows: a 2×2 upload/download conflict behavior matrix, off-main-thread TLS Certificate & SSH Fingerprint Inspector, DockSend Dock-drop uploads, custom server icons and Launchpad sorting, tab title styles and duplication, Move To… / Reveal in Finder, a slim 24pt Activity Bar, and detached Transfers & Transcript windows."
+  zh: "0.6.0 升级 Option C 冰川浅色圆角图标与 Transmit 5 进阶工作流：新增全局网络代理（HTTP/HTTPS/SOCKS4/SOCKS5/SOCKS5h + Keychain 凭据）与 TCP Keep-Alive、规则化云存储上传请求头、非阻塞逐行/二进制文件对比面板（⌥⌘=）、本地访达标签圆点、打开方式、原生共享面板及默认 FTP/SFTP 客户端设置。"
+  en: "Version 0.6.0 introduces the Option C Glacier Light squircle icon and advanced Transmit 5 workflows: global Network Proxy (HTTP/HTTPS/SOCKS4/SOCKS5/SOCKS5h + Keychain auth) with TCP Keep-Alive, glob-based Cloud Upload Header Rules, an off-main-thread File Compare sheet (⌥⌘=), local Finder Tags, Open With, native Share…, and Default FTP/SFTP Client registration."
 hero:
   eyebrow: { zh: 文件传输 · 原生 Mac, en: File transfer · Native Mac }
   title: { zh: "文件两端，\n尽在掌握。", en: "Two sides.\nOne clear workspace." }
@@ -44,30 +45,30 @@ features:
         zh: 支持 SFTP、FTP（Active/Passive 与 ASCII/Binary/Auto）、隐式与显式 FTPS (AUTH TLS)、WebDAV / HTTPS、Amazon S3（含服务商预设、ListBuckets 与 AWS STS AssumeRole + MFA）/ Cloudflare R2 / MinIO、Backblaze B2、Azure Blob 与 OpenStack Swift，并内置脱敏的 Raw FTP/SFTP 命令控制台。
         en: Supports SFTP, FTP (Active/Passive and ASCII/Binary/Auto), Implicit and Explicit FTPS (AUTH TLS), WebDAV / HTTPS, Amazon S3 (provider presets, ListBuckets, and AWS STS AssumeRole + MFA) / Cloudflare R2 / MinIO, Backblaze B2, Azure Blob, and OpenStack Swift, plus a sanitized Raw FTP/SFTP Command Console.
     - kicker: { zh: "浏览与视图", en: "Browse & Views" }
-      title: { zh: "零侧边栏双栏、NSOutlineView 树形浏览与 Server Outline", en: "Zero-sidebar dual panes, NSOutlineView tree, and Server Outline" }
+      title: { zh: "零侧边栏双栏、NSOutlineView 树形浏览与访达集成", en: "Zero-sidebar dual panes, NSOutlineView tree, and Finder integration" }
       body:
-        zh: 移除常驻侧边栏，采用 38pt 统一标题栏标签页与 Places 快捷栏，提供原生 NSOutlineView 三列树形列表（支持懒加载目录展开）、级联 Miller 分栏、缩略图网格与画廊预览及 View Options（⌘J）。高密度 Server Outline 启动台集成颜色标签、文件夹关联、Bonjour 局域网发现、非秘密连接历史与多客户端书签导入。
-        en: Drops the permanent sidebar for a 38pt unified titlebar tab strip and compact Places bar, pairing a native NSOutlineView 3-column tree (with lazy folder expansion) with cascading Miller Columns, resizable Thumbnail Grid, Gallery Split views, and View Options (⌘J). The high-density Server Outline adds color tags, Folder Linking, Bonjour LAN discovery, secret-free Connection History, and multi-client bookmark importers.
+        zh: 移除常驻侧边栏，采用 38pt 统一标题栏标签页与 Places 快捷栏，提供原生 NSOutlineView 三列树形列表（支持懒加载目录展开、本地访达标签圆点与编辑、打开方式与原生共享面板）、级联 Miller 分栏、缩略图网格与画廊预览及 View Options（⌘J）。高密度 Server Outline 集成颜色标签、文件夹关联、Bonjour 局域网发现、非秘密连接历史与多客户端书签导入。
+        en: Drops the permanent sidebar for a 38pt unified titlebar tab strip and compact Places bar, pairing a native NSOutlineView 3-column tree (with lazy folder expansion, local Finder Tags, Open With, and native Share…) with cascading Miller Columns, Thumbnail Grid, Gallery Split views, and View Options (⌘J). The high-density Server Outline adds color tags, Folder Linking, Bonjour LAN discovery, secret-free Connection History, and multi-client bookmark importers.
     - kicker: { zh: "传输与日志", en: "Transfer & Log" }
-      title: { zh: "Transfers 弹出面板、2×2 冲突矩阵与脱敏日志", en: "Transfers popover, 2×2 conflict matrix, and transcripts" }
+      title: { zh: "Transfers 弹出面板、2×2 冲突矩阵与网络代理", en: "Transfers popover, 2×2 conflict matrix, and network proxy" }
       body:
-        zh: 标题栏 ⇅ 按钮实时呈现进度环与活跃计数，点击展开 Transfers 弹出面板或分离为独立窗口，支持显示 24pt 活动栏与分栏状态栏；上传/下载文件与文件夹可独立设置替换、Resume 续传、Merge 合并与出错继续策略，并集成安全 Zip 解压与脱敏协议日志。
-        en: The titlebar ⇅ button shows a live progress ring opening a Transfers popover or detached Transfers window, alongside a toggleable 24pt Activity Bar and split Status Bar; upload/download file and folder conflicts can be configured independently (Replace, Resume, Merge, Continue After Error), backed by Zip-Slip-safe extraction and redacted Transcript logs.
+        zh: 标题栏 ⇅ 按钮实时呈现进度环与活跃计数，点击展开 Transfers 弹出面板或分离为独立窗口，支持 24pt 活动栏与分栏状态栏；上传/下载文件与文件夹可独立设置替换、Resume 续传、Merge 合并与出错继续策略，并支持全局 HTTP/HTTPS/SOCKS 代理（Keychain 凭据）、TCP Keep-Alive、安全 Zip 解压与脱敏协议日志。
+        en: The titlebar ⇅ button shows a live progress ring opening a Transfers popover or detached window, alongside a toggleable 24pt Activity Bar and split Status Bar; upload/download file and folder conflicts can be configured independently (Replace, Resume, Merge, Continue After Error), backed by global HTTP/HTTPS/SOCKS proxy (Keychain auth), TCP Keep-Alive, Zip-Slip-safe extraction, and redacted Transcript logs.
     - kicker: { zh: 同步与规则, en: Sync & Rules }
-      title: { zh: "先模拟后同步，支持时差补偿与 CSV 报告", en: "Dry-run sync with time offset, filters, and CSV export" }
+      title: { zh: "文件对比、干跑同步与云上传请求头规则", en: "File compare, dry-run sync, and cloud upload headers" }
       body:
-        zh: 单向或双向比较支持时间偏移补偿与自动估算、最近修改时间窗口、跟随符号链接、Simulate 干跑预览及 Markdown / CSV 报告导出，默认不删除远程多余文件。自定义 Skip Rules 谓词与 ASCII 扩展名可统一作用于浏览、传输与同步。
-        en: Build one-way or two-way sync plans with time-offset compensation and auto-detection, modified-within filters, follow-symlinks, Simulate dry-run mode, and Markdown/CSV export while preserving remote extras by default. Custom Skip Rules predicates and ASCII extensions apply across browsing, transfers, and sync.
+        zh: 新增后台非阻塞文件对比面板（⌥⌘=），支持逐行文本差异、Unified Patch 导出与二进制 SHA-256 校验对比；单向或双向目录同步支持时间偏移补偿、最近修改窗口、跟随符号链接、Simulate 干跑预览及 CSV 导出。自定义 Skip Rules、ASCII 扩展名与云存储自定义上传请求头（自动拦截签名与敏感头）统一作用于传输与同步。
+        en: Includes an off-main-thread File Compare sheet (⌥⌘=) with line-by-line diffs, unified patch export, and binary SHA-256 comparison; one-way or two-way sync plans add time-offset compensation, modified-within filters, follow-symlinks, Simulate dry-run mode, and CSV export. Custom Skip Rules, ASCII extensions, and sanitized Cloud Upload Header Rules apply across transfers and sync.
     - kicker: { zh: 检查器与编辑, en: Inspector & Edit }
       title: { zh: "三标签检查器、多编码查找替换与自定义编辑器", en: "3-tab Inspector, multi-encoding editor, and custom apps" }
       body:
         zh: 检查器（⌘I）提供文件夹大小计算、分块 SHA-256 / MD5 校验、递归 POSIX 权限、云端元数据与 Presigned / SAS 链接；内置编辑器支持查找替换（⌘F）与 UTF-8/UTF-16/ISO-8859-1/GB18030 编码，Files 偏好支持按扩展名指定外部编辑器并保存自动回传。
         en: The 3-tab Inspector (⌘I) provides Folder Size calculation, chunked SHA-256 / MD5 checksums, recursive POSIX chmod, cloud metadata, and Presigned / SAS URLs. The built-in editor adds Find & Replace (⌘F) with UTF-8, UTF-16, ISO-8859-1, and GB18030 support, while Files preferences configure per-extension external editors with auto-upload on save.
     - kicker: { zh: 安全与自动化, en: Security & Automation }
-      title: { zh: 密钥管理、证书检查、DockSend 与加密同步, en: "SSH keys, TLS inspector, DockSend, and vault" }
+      title: { zh: "密钥管理、证书检查、DockSend 与默认客户端", en: "SSH keys, TLS inspector, DockSend, and default handler" }
       body:
-        zh: SFTP 验证主机密钥、FTPS/HTTPS 校验证书并支持随检证书信任链与 SHA-256 指纹；支持 SSH Agent、`~/.ssh/config` 导入、Ed25519 / RSA-4096 密钥生成、DockSend 程序坞拖放上传、Finder Droplets 微应用、`.aethersync` 零知识加密同步与验证后应用内更新。
-        en: SFTP verifies host keys and FTPS/HTTPS validate TLS certificates with on-demand Certificate Details inspection; includes SSH Agent, `~/.ssh/config` import, Ed25519 / RSA-4096 key generation, DockSend Dock-drop uploads, Finder Droplet apps, `.aethersync` encrypted vaults, and verified in-app updates.
+        zh: SFTP 验证主机密钥、FTPS/HTTPS 校验证书并支持随检证书信任链与 SHA-256 指纹；支持 SSH Agent、`~/.ssh/config` 导入、Ed25519 / RSA-4096 密钥生成、DockSend 程序坞拖放上传、Finder Droplets 微应用、系统默认 ftp/sftp 客户端注册、`.aethersync` 零知识加密同步与验证后应用内更新。
+        en: SFTP verifies host keys and FTPS/HTTPS validate TLS certificates with on-demand Certificate Details inspection; includes SSH Agent, `~/.ssh/config` import, Ed25519 / RSA-4096 key generation, DockSend Dock-drop uploads, Finder Droplet apps, default ftp/sftp URL handler registration, `.aethersync` encrypted vaults, and verified in-app updates.
 faq:
   eyebrow: FAQ
   title: { zh: 常见问题, en: Questions }

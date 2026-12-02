@@ -313,11 +313,13 @@ extension Workspace {
             do {
                 var effectiveProfile = profile
                 var effectiveCredentials = credentials
+                let proxySession = RemoteClient.urlSession()
                 let roleARN = profile.s3IAMRoleARN.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !roleARN.isEmpty {
                     let (stsProfile, stsCredentials, _) = try await AWSSTSClient().assumeRoleProfileAndCredentials(
                         profile: profile,
-                        credentials: credentials
+                        credentials: credentials,
+                        session: proxySession
                     )
                     effectiveProfile = stsProfile
                     effectiveCredentials = stsCredentials
@@ -325,7 +327,8 @@ extension Workspace {
 
                 let buckets = try await S3Client(
                     profile: effectiveProfile,
-                    credentials: effectiveCredentials
+                    credentials: effectiveCredentials,
+                    session: proxySession
                 ).listBuckets()
                 self.v3UIStore.discoveredBuckets = buckets
                 self.rulesAndTranscriptStore.appendTranscript(

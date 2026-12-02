@@ -298,9 +298,22 @@ struct BrowserEntryContextMenu: View {
                 Button(L10n.tr("使用默认应用打开", "Open with Default App")) {
                     workspace.openWithDefaultApp([entry])
                 }
+                openWithMenu(for: [entry])
                 Button(L10n.tr("在访达中显示", "Reveal in Finder")) {
                     workspace.revealInFinder([entry])
                 }
+                tagsMenu(for: [entry])
+            }
+
+            if !entry.isDirectory {
+                Button(L10n.tr("对比文件…", "Compare…")) {
+                    workspace.compareEntries([entry], in: role, layout: layout)
+                }
+                .disabled(!workspace.canCompareEntries([entry], in: role, layout: layout))
+            }
+
+            Button(L10n.tr("共享…", "Share…")) {
+                workspace.shareEntries([entry], role: role, layout: layout)
             }
 
             Button(opposite.title) {
@@ -429,7 +442,18 @@ struct BrowserEntryContextMenu: View {
                 }
             }
 
+            if entries.filter({ !$0.isDirectory }).count == 2 {
+                Button(L10n.tr("对比所选 2 个文件…", "Compare Selected Files…")) {
+                    workspace.compareEntries(entries, in: role, layout: layout)
+                }
+            }
+
             if !role.isRemote {
+                openWithMenu(for: entries)
+                tagsMenu(for: entries)
+                Button(L10n.tr("共享…", "Share…")) {
+                    workspace.shareEntries(entries, role: role, layout: layout)
+                }
                 Button(L10n.tr("压缩 (Archive.zip)", "Compress (Archive.zip)")) {
                     workspace.compressLocalEntries(entries, role: role, layout: layout)
                 }
@@ -463,6 +487,49 @@ struct BrowserEntryContextMenu: View {
                 workspace: workspace,
                 layout: layout
             )
+        }
+    }
+
+    @ViewBuilder
+    private func openWithMenu(for targetEntries: [FileEntry]) -> some View {
+        let apps = workspace.applicationsToOpen(targetEntries)
+        Menu(L10n.tr("打开方式", "Open With")) {
+            ForEach(Array(apps.enumerated()), id: \.element) { idx, appURL in
+                let name = appURL.deletingPathExtension().lastPathComponent
+                Button(idx == 0 ? "\(name) (\(L10n.tr("默认", "Default")))" : name) {
+                    workspace.openEntries(targetEntries, withApplicationAt: appURL)
+                }
+            }
+            if !apps.isEmpty {
+                Divider()
+            }
+            Button(L10n.tr("其他…", "Other…")) {
+                workspace.openEntriesWithOtherApplication(targetEntries)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tagsMenu(for targetEntries: [FileEntry]) -> some View {
+        let activeTags = workspace.finderTags(for: targetEntries)
+        Menu(L10n.tr("访达标签", "Tags")) {
+            ForEach(FinderTagOption.allCases) { tag in
+                Button {
+                    workspace.toggleFinderTag(tag, on: targetEntries)
+                } label: {
+                    HStack {
+                        if activeTags.contains(tag) {
+                            Image(systemName: "checkmark")
+                        }
+                        Text(tag.localizedTitle)
+                    }
+                }
+            }
+            Divider()
+            Button(L10n.tr("清除所有标签", "Clear All Tags")) {
+                workspace.clearFinderTags(on: targetEntries)
+            }
+            .disabled(activeTags.isEmpty)
         }
     }
 }
@@ -505,6 +572,7 @@ struct MainView: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var rulesStore: RulesAndTranscriptStore
     @ObservedObject private var v3Store: TransmitV3UIStore
+    @ObservedObject private var v6Store: TransmitV6UIStore
     @ObservedObject private var appearance: PaneAppearanceState
     @ObservedObject private var layout: PaneLayoutController
     @State private var showConnect = false
@@ -514,6 +582,7 @@ struct MainView: View {
         self.workspace = workspace
         self._rulesStore = ObservedObject(wrappedValue: workspace.rulesAndTranscriptStore)
         self._v3Store = ObservedObject(wrappedValue: workspace.v3UIStore)
+        self._v6Store = ObservedObject(wrappedValue: workspace.v6UIStore)
         self._appearance = ObservedObject(wrappedValue: workspace.appearance)
         self._layout = ObservedObject(wrappedValue: workspace.layout)
     }
@@ -772,6 +841,9 @@ struct MainView: View {
             S3BucketPickerSheet(workspace: workspace)
         }
         .quickLookPreview($workspace.previewURL)
+        .sheet(item: $v6Store.comparePayload) { payload in
+            FileCompareSheet(payload: payload)
+        }
         .overlay {
             if workspace.isAnalyzingSync {
                 ZStack {
@@ -781,6 +853,24 @@ struct MainView: View {
                         Text(L10n.tr("正在递归比对本地与远程目录差异…", "Comparing local and remote directories recursively…"))
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(.white)
+                    }
+                    .padding(24)
+                    .background(.ultraThinMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                .transition(.opacity)
+            } else if v6Store.isComparingFiles {
+                ZStack {
+                    Color.black.opacity(0.35)
+                    VStack(spacing: 12) {
+                        ProgressView().controlSize(.large)
+                        Text(L10n.tr("正在加载并逐行对比文件内容…", "Loading and comparing file contents…"))
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white)
+                        Button(L10n.tr("取消", "Cancel")) {
+                            v6Store.cancelComparison()
+                        }
+                        .controlSize(.small)
                     }
                     .padding(24)
                     .background(.ultraThinMaterial)
@@ -1408,6 +1498,7 @@ struct FilePaneView: View {
     @ObservedObject var appearance: PaneAppearanceState
     @ObservedObject var layout: PaneLayoutController
     @ObservedObject private var v3Store: TransmitV3UIStore
+    @ObservedObject private var v6Store: TransmitV6UIStore
 
     @State private var dropTargetID: String?
     @State private var isPaneDropTargeted = false
@@ -1441,6 +1532,7 @@ struct FilePaneView: View {
         self.appearance = appearance
         self.layout = layout
         self._v3Store = ObservedObject(wrappedValue: workspace.v3UIStore)
+        self._v6Store = ObservedObject(wrappedValue: workspace.v6UIStore)
     }
 
     private var paneDisplayMode: BrowserDisplayMode {
@@ -1756,6 +1848,33 @@ struct FilePaneView: View {
                 let pid = activeProfileID
                 layout.pinCustomPlace(name: dirName, path: dirPath, isRemote: remote, profileId: pid)
                 workspace.flashNotice(L10n.tr("已固定到常用位置：\(dirName)", "Pinned to Places: \(dirName)"))
+            },
+            canCompare: { entries in
+                workspace.canCompareEntries(entries, in: role, layout: layout)
+            },
+            onCompare: { entries in
+                workspace.compareEntries(entries, in: role, layout: layout)
+            },
+            applicationsForEntries: !remote ? { entries in
+                workspace.applicationsToOpen(entries)
+            } : nil,
+            onOpenWithApp: !remote ? { entries, appURL in
+                workspace.openEntries(entries, withApplicationAt: appURL)
+            } : nil,
+            onOpenWithOtherApp: !remote ? { entries in
+                workspace.openEntriesWithOtherApplication(entries)
+            } : nil,
+            finderTagsForEntries: !remote ? { entries in
+                workspace.finderTags(for: entries)
+            } : nil,
+            onToggleFinderTag: !remote ? { tag, entries in
+                workspace.toggleFinderTag(tag, on: entries)
+            } : nil,
+            onClearFinderTags: !remote ? { entries in
+                workspace.clearFinderTags(on: entries)
+            } : nil,
+            onShare: { entries, anchorView, anchorRect in
+                workspace.shareEntries(entries, role: role, layout: layout, anchorView: anchorView, anchorRect: anchorRect)
             }
         )
     }
@@ -1776,6 +1895,7 @@ struct FilePaneView: View {
             foldersFirst: v3Store.foldersFirst,
             showPermissionsColumn: $appearance.showPermissionsColumn,
             showKindColumn: $appearance.showKindColumn,
+            finderTagsRevision: v6Store.finderTagsRevision,
             callbacks: outlineCallbacks,
             onSortChange: { field in
                 toggleSortForRole(field)
@@ -1872,7 +1992,8 @@ struct FilePaneView: View {
                             entry: entry,
                             remote: remote,
                             cellSize: cellWidth,
-                            isSelected: selection.contains(entry.id) || dropTargetID == entry.id
+                            isSelected: selection.contains(entry.id) || dropTargetID == entry.id,
+                            tagsRevision: v6Store.finderTagsRevision
                         )
                         .onDrag { workspace.dragProvider(for: entry, role: role, layout: layout) }
                         .dropDestination(for: DroppedItem.self) { items, _ in
@@ -2121,13 +2242,16 @@ struct FileGridCell: View {
     let remote: Bool
     let cellSize: CGFloat
     let isSelected: Bool
+    let tagsRevision: Int
     @State private var thumbnailImage: NSImage?
+    @State private var finderTags: [FinderTagOption] = []
 
-    init(entry: FileEntry, remote: Bool = false, cellSize: CGFloat = 104, isSelected: Bool) {
+    init(entry: FileEntry, remote: Bool = false, cellSize: CGFloat = 104, isSelected: Bool, tagsRevision: Int = 0) {
         self.entry = entry
         self.remote = remote
         self.cellSize = cellSize
         self.isSelected = isSelected
+        self.tagsRevision = tagsRevision
     }
 
     private var iconDimension: CGFloat {
@@ -2163,11 +2287,24 @@ struct FileGridCell: View {
                 }
             }
 
-            Text(entry.name)
-                .font(.caption)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
+            HStack(spacing: 3) {
+                if !finderTags.isEmpty {
+                    HStack(spacing: -2) {
+                        ForEach(Array(finderTags.prefix(3))) { tag in
+                            Circle()
+                                .fill(tag.color)
+                                .frame(width: 7, height: 7)
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 0.75))
+                        }
+                    }
+                }
+
+                Text(entry.name)
+                    .font(.caption)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(isSelected ? Color.white : Color.primary)
+            }
 
             if !entry.isDirectory {
                 Text(ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
@@ -2190,6 +2327,13 @@ struct FileGridCell: View {
                     forLocalEntry: entry,
                     pixelSize: Int(iconDimension * 2)
                 )
+            }
+        }
+        .task(id: "\(remote):tags:\(entry.path):\(tagsRevision)") {
+            if remote {
+                finderTags = []
+            } else {
+                finderTags = await BrowserMediaCache.shared.finderTags(forLocalPath: entry.path)
             }
         }
     }

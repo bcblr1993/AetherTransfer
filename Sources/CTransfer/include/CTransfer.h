@@ -4,6 +4,28 @@
 #include <stdint.h>
 typedef struct ATRequest ATRequest;
 typedef void (*ATProgress)(void *, int64_t, int64_t);
+
+typedef enum {
+    CT_PROXY_HTTP = 0,
+    CT_PROXY_HTTPS = 1,
+    CT_PROXY_SOCKS4 = 2,
+    CT_PROXY_SOCKS5 = 3,
+    CT_PROXY_SOCKS5_HOSTNAME = 4
+} ct_proxy_type_t;
+
+typedef struct {
+    int enabled;
+    ct_proxy_type_t type;
+    const char *host;
+    int port;
+    const char *username;
+    const char *password;
+    const char *no_proxy;
+    int tcp_keepalive_enabled;
+    int tcp_keepidle_seconds;
+    int tcp_keepintvl_seconds;
+} ct_proxy_options_t;
+
 ATRequest *at_create(const char *url, const char *user, const char *password,
                      const char *private_key, const char *passphrase, const char *fingerprint);
 void at_destroy(ATRequest *request);
@@ -16,6 +38,7 @@ int at_set_ftps_explicit(ATRequest *request, int enabled);
 int at_set_ascii_mode(ATRequest *request, int enabled);
 int at_set_ftp_active(ATRequest *request, int enabled);
 int at_set_connect_timeout(ATRequest *request, int seconds);
+int at_set_proxy_options(ATRequest *request, const ct_proxy_options_t *options);
 int64_t at_file_size(ATRequest *request);
 int64_t at_file_time(ATRequest *request);
 // mode: 0 listing, 1 download, 2 upload, 3 quote commands
