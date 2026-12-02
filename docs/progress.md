@@ -80,3 +80,12 @@
   - `./scripts/test_core.sh`：XCTest 执行 76 项（21 项夹具门禁跳过，0 失败）；Swift Testing 65 项全部通过（0 失败）。
   - `./scripts/test_protocols.sh`：21 项真实本地回环集成测试全部通过（0 失败），在 v0.2.0 8 大协议家族基础上新增验证 FTP 原始命令（`SYST`/`FEAT` 与控制字符拒绝）、FTP ASCII/Binary 传输模式、S3 `ListBuckets` 及本地回环 AWS STS `AssumeRole` → 临时会话令牌访问 S3（含 `X-Amz-Security-Token` 签名与预签名下载），夹具无残留进程。
   - `swift build -c release`：Release 编译通过。
+
+2026-12-02：完成 v0.4.0 Transmit 5 界面重塑与原生架构对齐开发与发布预备：
+- 零侧边栏与统一紧凑标题栏（`TitlebarChromeView`）：移除常驻左侧边栏，采用 `.unifiedCompact` 38pt 统一标题栏，内嵌多标签页条（`TitlebarTabStripView`）与右上角四枚单色按钮（`⇅` Transfers 进度环 + `TransfersPopoverView`、`⚙️` 操作菜单、`ⓘ` 检查器、`🔍` 可折叠搜索框）。
+- 原生 `NSOutlineView` 树形浏览器与 Places 栏（`OutlineFileTableView` / `PaneHeaderAndPlacesView`）：列表模式升级为原生 AppKit `NSOutlineView`（Name / Size / Date Modified 三列），支持懒加载文件夹展开、多选拖拽与键盘导航，并搭配 28pt 紧凑窗格头栏与一键切换 Places 常用位置栏。
+- 高密度 Server Outline、Bonjour 局域网发现与连接历史（`ServersLaunchpadView` / `BonjourAndHistoryStore`）：重构未连接界面为 Transmit 5 高密度 Server Outline，集成内联 Quick Connect、`BonjourServerDiscovery`（`_sftp-ssh._tcp`、`_ftp._tcp`、`_webdav._tcp`）、仅记录非秘密字段的 `ConnectionHistoryStore`（拒绝符号链接）及 28pt 底部栏。
+- 断点暂存清理与视图更新稳定化：`ResumeTransferStore.cleanupOrphanedZeroByteStagingFiles` 清理无活动断点记录的孤立 0 字节 `.aethertransfer-resume-*.part` 文件；修复 SwiftUI 视图更新周期内的焦点发布竞态与 `NSOutlineView` 交互细节。
+- 门禁与验证（2026-12-02）：
+  - `./scripts/test_core.sh`：XCTest 76 项执行（21 项夹具门禁跳过，0 失败）；Swift Testing 72 项（2 个 Suite）全部通过（0 失败）。
+  - `./scripts/test_protocols.sh`：21 项真实本地回环集成测试全部通过（0 失败）。

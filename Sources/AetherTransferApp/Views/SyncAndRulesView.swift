@@ -1041,6 +1041,11 @@ struct SettingsView: View {
                     Label(L10n.tr("文件与编辑器", "Files & Editors"), systemImage: "doc.badge.gearshape")
                 }
 
+            KeysAndSyncSettingsTab(workspace: workspace)
+                .tabItem {
+                    Label(L10n.tr("密钥与同步", "Keys & Sync"), systemImage: "key.horizontal")
+                }
+
             UpdatesSettingsTab(workspace: workspace)
                 .tabItem {
                     Label(L10n.tr("更新", "Updates"), systemImage: "arrow.down.app")
@@ -1887,7 +1892,165 @@ private struct FilesAndEditorsSettingsTab: View {
     }
 }
 
-// MARK: - Tab 5: Updates Settings
+// MARK: - Tab 5: Keys & Sync Settings
+
+private struct KeysAndSyncSettingsTab: View {
+    @ObservedObject var workspace: Workspace
+    @State private var showSSHKeyManager = false
+    @State private var showEncryptedSyncSheet = false
+    @State private var showImportServersSheet = false
+    @State private var statusMessage: String?
+
+    var body: some View {
+        Form {
+            Section(L10n.tr("SSH 密钥与主机信任", "SSH Keys & Host Trust")) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.tr("SSH 密钥管理器", "SSH Key Manager"))
+                            .font(.subheadline.weight(.medium))
+                        Text(L10n.tr("管理本地 ~/.ssh 密钥对、生成 Ed25519 密钥与查看已知主机指纹。",
+                                     "Manage local ~/.ssh key pairs, generate Ed25519 keys, and review known host fingerprints."))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L10n.tr("SSH 密钥管理器…", "SSH Key Manager…")) {
+                        showSSHKeyManager = true
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.tr("从 SSH 配置导入主机", "Import from ~/.ssh/config"))
+                            .font(.subheadline.weight(.medium))
+                        Text(L10n.tr("扫描本地 SSH config 中的主机别名与私钥路径并添加为服务器书签。",
+                                     "Scan host aliases and identity paths from ~/.ssh/config into bookmarks."))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L10n.tr("从 ~/.ssh/config 导入主机", "Import ~/.ssh/config")) {
+                        let count = workspace.importSSHConfigHosts()
+                        statusMessage = L10n.tr(
+                            "已从 ~/.ssh/config 导入 \(count) 台新主机。",
+                            "Imported \(count) new host(s) from ~/.ssh/config."
+                        )
+                    }
+                }
+            }
+
+            Section(L10n.tr("零知识加密同步与书签迁移", "Encrypted Sync & Bookmarks")) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.tr("加密书签同步 (.aethersync)", "Encrypted Bookmark Sync (.aethersync)"))
+                            .font(.subheadline.weight(.medium))
+                        Text(L10n.tr("使用主密码端到端加密导出或恢复服务器书签保险箱。",
+                                     "Encrypt and sync server bookmarks across Macs using a master password."))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L10n.tr("加密书签同步 (.aethersync)…", "Encrypted Sync (.aethersync)…")) {
+                        showEncryptedSyncSheet = true
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.tr("跨客户端书签导入向导", "Import Server Bookmarks"))
+                            .font(.subheadline.weight(.medium))
+                        Text(L10n.tr("从 FileZilla、Cyberduck 等常见传输客户端导入站点配置。",
+                                     "Import saved connections from FileZilla, Cyberduck, and other clients."))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L10n.tr("导入服务器书签…", "Import Servers…")) {
+                        showImportServersSheet = true
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.tr("书签 JSON 备份与恢复", "Bookmark JSON Backup"))
+                            .font(.subheadline.weight(.medium))
+                        Text(L10n.tr("当前共有 \(workspace.profiles.count) 个服务器书签（仅包含非机密配置）。",
+                                     "\(workspace.profiles.count) saved bookmark(s) (non-secret fields only)."))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L10n.tr("导入书签 (JSON)…", "Import JSON…")) {
+                        importBookmarksJSON()
+                    }
+                    Button(L10n.tr("导出书签 (JSON)…", "Export JSON…")) {
+                        exportBookmarksJSON()
+                    }
+                }
+            }
+
+            if let statusMessage {
+                Section {
+                    Label(statusMessage, systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .sheet(isPresented: $showSSHKeyManager) {
+            SSHKeyManagerSheet(workspace: workspace)
+        }
+        .sheet(isPresented: $showEncryptedSyncSheet) {
+            EncryptedSyncVaultSheet(workspace: workspace)
+        }
+        .sheet(isPresented: $showImportServersSheet) {
+            ImportServersSheet(workspace: workspace)
+        }
+    }
+
+    private func exportBookmarksJSON() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "AetherBookmarks.json"
+        panel.allowedContentTypes = [.json]
+        if panel.runModal() == .OK, let url = panel.url, let data = workspace.exportBookmarksJSON() {
+            do {
+                try data.write(to: url)
+                statusMessage = L10n.tr("已导出书签到 \(url.lastPathComponent)", "Exported bookmarks to \(url.lastPathComponent)")
+            } catch {
+                workspace.error = L10n.tr(
+                    "导出书签失败: \(error.localizedDescription)",
+                    "Failed to export bookmarks: \(error.localizedDescription)"
+                )
+            }
+        }
+    }
+
+    private func importBookmarksJSON() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let data = try Data(contentsOf: url)
+                let beforeCount = workspace.profiles.count
+                try workspace.importBookmarksJSON(data)
+                let delta = max(0, workspace.profiles.count - beforeCount)
+                statusMessage = L10n.tr(
+                    "已导入 \(url.lastPathComponent)（新增 \(delta) 个书签）",
+                    "Imported \(url.lastPathComponent) (\(delta) new bookmark(s))"
+                )
+            } catch {
+                workspace.error = L10n.tr(
+                    "导入书签失败: \(error.localizedDescription)",
+                    "Failed to import bookmarks: \(error.localizedDescription)"
+                )
+            }
+        }
+    }
+}
+
+// MARK: - Tab 6: Updates Settings
 
 private struct UpdatesSettingsTab: View {
     @ObservedObject var workspace: Workspace

@@ -30,20 +30,93 @@ struct ProtocolBadge: View {
     }
 }
 
+// MARK: - Lightweight Display Models for Shared Servers & Connection History
+
+struct LaunchpadSharedServerItem: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let subtitle: String
+    let protocolKind: TransferProtocol
+    let host: String
+    let port: Int
+
+    init(
+        id: String,
+        name: String,
+        subtitle: String = "",
+        protocolKind: TransferProtocol = .sftp,
+        host: String,
+        port: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.subtitle = subtitle
+        self.protocolKind = protocolKind
+        self.host = host
+        self.port = port ?? protocolKind.defaultPort
+    }
+}
+
+struct LaunchpadHistoryItem: Identifiable, Hashable, Sendable {
+    let id: UUID
+    let profileId: UUID?
+    let name: String
+    let host: String
+    let dateLabel: String
+    let colorTag: String
+    let protocolKind: TransferProtocol
+    let profileSnapshot: ServerProfile?
+
+    init(
+        id: UUID = UUID(),
+        profileId: UUID? = nil,
+        name: String,
+        host: String,
+        dateLabel: String,
+        colorTag: String = "",
+        protocolKind: TransferProtocol = .sftp,
+        profileSnapshot: ServerProfile? = nil
+    ) {
+        self.id = id
+        self.profileId = profileId
+        self.name = name
+        self.host = host
+        self.dateLabel = dateLabel
+        self.colorTag = colorTag
+        self.protocolKind = protocolKind
+        self.profileSnapshot = profileSnapshot
+    }
+}
+
 // MARK: - Disconnected State View (Compatible Entry Point for BrowserPaneViews)
 
 struct DisconnectedStateView: View {
     @Binding var showConnect: Bool
     var workspace: Workspace?
-    var onDropWithoutConnection: () -> Void = {}
+    var externalSearchQuery: String
+    var extraSharedServers: [LaunchpadSharedServerItem]
+    var extraHistory: [LaunchpadHistoryItem]
+    var onSwitchPaneSource: (() -> Void)?
+    var onConnectSharedServer: ((LaunchpadSharedServerItem) -> Void)?
+    var onDropWithoutConnection: () -> Void
 
     init(
         showConnect: Binding<Bool>,
         workspace: Workspace? = nil,
+        externalSearchQuery: String = "",
+        extraSharedServers: [LaunchpadSharedServerItem] = [],
+        extraHistory: [LaunchpadHistoryItem] = [],
+        onSwitchPaneSource: (() -> Void)? = nil,
+        onConnectSharedServer: ((LaunchpadSharedServerItem) -> Void)? = nil,
         onDropWithoutConnection: @escaping () -> Void = {}
     ) {
         self._showConnect = showConnect
         self.workspace = workspace
+        self.externalSearchQuery = externalSearchQuery
+        self.extraSharedServers = extraSharedServers
+        self.extraHistory = extraHistory
+        self.onSwitchPaneSource = onSwitchPaneSource
+        self.onConnectSharedServer = onConnectSharedServer
         self.onDropWithoutConnection = onDropWithoutConnection
     }
 
@@ -51,8 +124,118 @@ struct DisconnectedStateView: View {
         ServersLaunchpadView(
             workspace: workspace,
             showConnect: $showConnect,
+            externalSearchQuery: externalSearchQuery,
+            extraSharedServers: extraSharedServers,
+            extraHistory: extraHistory,
+            onSwitchPaneSource: onSwitchPaneSource,
+            onConnectSharedServer: onConnectSharedServer,
             onDropWithoutConnection: onDropWithoutConnection
         )
+    }
+}
+
+// MARK: - Transmit 5 Server Rack Icon
+
+struct ServerRackIcon: View {
+    let colorTag: String
+    var size: CGFloat = 16
+    var isSelected: Bool = false
+
+    private var tagColor: Color? {
+        ServerColorTag(tagString: colorTag).color
+    }
+
+    var body: some View {
+        let cornerRadius = max(2.5, size * 0.18)
+        let rackWidth = size * 0.88
+        let rackHeight = size
+        let bayCount = size >= 30 ? 3 : 2
+        let baySpacing = max(1, size * 0.09)
+        let bayHeight = max(2, (rackHeight - size * 0.28 - CGFloat(bayCount - 1) * baySpacing) / CGFloat(bayCount))
+
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(chassisFill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(chassisBorder, lineWidth: size >= 30 ? 1 : 0.75)
+                )
+
+            VStack(spacing: baySpacing) {
+                ForEach(0..<bayCount, id: \.self) { index in
+                    HStack(spacing: max(1, size * 0.08)) {
+                        Circle()
+                            .fill(ledColor(for: index))
+                            .frame(width: max(1.5, size * 0.11), height: max(1.5, size * 0.11))
+
+                        Capsule()
+                            .fill(slotFill)
+                            .frame(height: max(1, bayHeight * 0.42))
+                    }
+                    .padding(.horizontal, max(2, size * 0.14))
+                    .frame(height: bayHeight)
+                    .background(
+                        RoundedRectangle(cornerRadius: max(1, size * 0.06), style: .continuous)
+                            .fill(bayBackground)
+                    )
+                }
+            }
+            .padding(.horizontal, max(1.5, size * 0.1))
+            .padding(.vertical, max(1.5, size * 0.12))
+        }
+        .frame(width: rackWidth, height: rackHeight)
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    private var chassisFill: LinearGradient {
+        if let tagColor {
+            return LinearGradient(
+                colors: [tagColor.opacity(0.92), tagColor],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        if isSelected {
+            return LinearGradient(
+                colors: [Color.white.opacity(0.95), Color.white.opacity(0.78)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        return LinearGradient(
+            colors: [Color(nsColor: .systemGray).opacity(0.45), Color(nsColor: .systemGray).opacity(0.72)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    private var chassisBorder: Color {
+        if tagColor != nil {
+            return Color.white.opacity(isSelected ? 0.65 : 0.25)
+        }
+        return isSelected ? Color.white.opacity(0.55) : Color.primary.opacity(0.22)
+    }
+
+    private var bayBackground: Color {
+        if tagColor != nil {
+            return Color.black.opacity(0.22)
+        }
+        return isSelected ? Color.black.opacity(0.16) : Color.black.opacity(0.18)
+    }
+
+    private var slotFill: Color {
+        if tagColor != nil {
+            return Color.white.opacity(0.55)
+        }
+        return isSelected ? Color.white.opacity(0.7) : Color.white.opacity(0.45)
+    }
+
+    private func ledColor(for index: Int) -> Color {
+        if let tagColor {
+            return index == 0 ? Color.white.opacity(0.92) : tagColor.opacity(0.45)
+        }
+        return index == 0 ? Color.white.opacity(0.85) : Color.white.opacity(0.4)
     }
 }
 
@@ -66,21 +249,58 @@ private enum LaunchpadSegment: String, CaseIterable, Identifiable {
 
     var localizedTitle: String {
         switch self {
-        case .favorites: return L10n.tr("收藏服务器", "Favorites")
+        case .favorites: return L10n.tr("服务器", "Servers")
         case .quickConnect: return L10n.tr("快速连接", "Quick Connect")
         }
     }
+
+    var systemImage: String {
+        switch self {
+        case .favorites: return "globe"
+        case .quickConnect: return "bolt.fill"
+        }
+    }
+}
+
+private enum LaunchpadViewMode: String {
+    case list
+    case grid
+}
+
+private enum LaunchpadSelection: Hashable {
+    case bookmark(UUID)
+    case shared(String)
+    case history(UUID)
 }
 
 struct ServersLaunchpadView: View {
     var workspace: Workspace?
     @Binding var showConnect: Bool
-    var onDropWithoutConnection: () -> Void = {}
+    var externalSearchQuery: String
+    var extraSharedServers: [LaunchpadSharedServerItem]
+    var extraHistory: [LaunchpadHistoryItem]
+    var onSwitchPaneSource: (() -> Void)?
+    var onConnectSharedServer: ((LaunchpadSharedServerItem) -> Void)?
+    var onDropWithoutConnection: () -> Void
 
     @State private var activeTab: LaunchpadSegment = .favorites
+    @State private var viewMode: LaunchpadViewMode = .list
     @State private var searchText = ""
-    @State private var selectedTag: ServerColorTag?
+    @State private var showInlineSearch = false
     @State private var fallbackProfiles: [ServerProfile] = []
+
+    @State private var selectedBookmarkID: UUID?
+    @State private var activeSelection: LaunchpadSelection?
+    @State private var collapsedGroups: Set<String> = []
+    @State private var isSharedExpanded = false
+    @State private var isHistoryExpanded = false
+
+    @State private var showNewGroupPopover = false
+    @State private var newGroupName = ""
+    @State private var deletingProfile: ServerProfile?
+
+    @FocusState private var isOutlineFocused: Bool
+    @FocusState private var isSearchFieldFocused: Bool
 
     // Quick Connect state
     @State private var qcProfile = ServerProfile()
@@ -91,21 +311,92 @@ struct ServersLaunchpadView: View {
     @State private var qcRememberCredentials = true
     @State private var qcError: String?
 
+    init(
+        workspace: Workspace? = nil,
+        showConnect: Binding<Bool>,
+        externalSearchQuery: String = "",
+        extraSharedServers: [LaunchpadSharedServerItem] = [],
+        extraHistory: [LaunchpadHistoryItem] = [],
+        onSwitchPaneSource: (() -> Void)? = nil,
+        onConnectSharedServer: ((LaunchpadSharedServerItem) -> Void)? = nil,
+        onDropWithoutConnection: @escaping () -> Void = {}
+    ) {
+        self.workspace = workspace
+        self._showConnect = showConnect
+        self.externalSearchQuery = externalSearchQuery
+        self.extraSharedServers = extraSharedServers
+        self.extraHistory = extraHistory
+        self.onSwitchPaneSource = onSwitchPaneSource
+        self.onConnectSharedServer = onConnectSharedServer
+        self.onDropWithoutConnection = onDropWithoutConnection
+    }
+
     private var allProfiles: [ServerProfile] {
         workspace?.profiles ?? fallbackProfiles
     }
 
+    private var effectiveSearchQuery: String {
+        let external = externalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !external.isEmpty { return external }
+        return showInlineSearch ? searchText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+
     private var filteredProfiles: [ServerProfile] {
-        allProfiles.filter { profile in
-            let matchesSearch = LaunchpadInspectorHelpers.matchesSearch(profile, query: searchText)
-            let matchesTag: Bool
-            if let selectedTag {
-                matchesTag = ServerColorTag(tagString: profile.colorTag) == selectedTag
-            } else {
-                matchesTag = true
-            }
-            return matchesSearch && matchesTag
+        let query = effectiveSearchQuery
+        guard !query.isEmpty else { return allProfiles }
+        return allProfiles.filter { LaunchpadInspectorHelpers.matchesSearch($0, query: query) }
+    }
+
+    private var filteredSharedServers: [LaunchpadSharedServerItem] {
+        let query = effectiveSearchQuery
+        guard !query.isEmpty else { return extraSharedServers }
+        return extraSharedServers.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.host.localizedCaseInsensitiveContains(query)
+                || $0.subtitle.localizedCaseInsensitiveContains(query)
+                || $0.protocolKind.title.localizedCaseInsensitiveContains(query)
         }
+    }
+
+    private var filteredHistoryItems: [LaunchpadHistoryItem] {
+        let query = effectiveSearchQuery
+        guard !query.isEmpty else { return extraHistory }
+        return extraHistory.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.host.localizedCaseInsensitiveContains(query)
+                || $0.protocolKind.title.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var partitionedGroups: (named: [ServerProfileGroup], ungrouped: [ServerProfile]) {
+        let grouped = ServerProfile.grouped(filteredProfiles)
+        var named: [ServerProfileGroup] = []
+        var ungrouped: [ServerProfile] = []
+        for group in grouped {
+            if group.groupName == "未分组" {
+                ungrouped.append(contentsOf: group.profiles)
+            } else {
+                named.append(group)
+            }
+        }
+        return (named, ungrouped)
+    }
+
+    private var visibleOrderedBookmarks: [ServerProfile] {
+        let parts = partitionedGroups
+        var ordered: [ServerProfile] = parts.ungrouped
+        for group in parts.named {
+            let expanded = !effectiveSearchQuery.isEmpty || !collapsedGroups.contains(group.groupName)
+            if expanded {
+                ordered.append(contentsOf: group.profiles)
+            }
+        }
+        return ordered
+    }
+
+    private var selectedProfile: ServerProfile? {
+        guard let selectedBookmarkID else { return nil }
+        return allProfiles.first(where: { $0.id == selectedBookmarkID })
     }
 
     var body: some View {
@@ -119,8 +410,17 @@ struct ServersLaunchpadView: View {
                 quickConnectBody
             }
         }
-        .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.primary.opacity(0.01))
+        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .textBackgroundColor))
+        .background {
+            Button("") {
+                guard activeTab == .favorites else { return }
+                showInlineSearch = true
+                isSearchFieldFocused = true
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .hidden()
+        }
         .task {
             if workspace == nil {
                 fallbackProfiles = (try? ProfileStore().load()) ?? []
@@ -134,239 +434,796 @@ struct ServersLaunchpadView: View {
             return false
         }
         .modifier(LaunchpadBucketSheetModifier(workspace: workspace, origin: .quickConnect))
+        .alert(
+            L10n.tr("删除服务器书签？", "Delete Server Bookmark?"),
+            isPresented: Binding(
+                get: { deletingProfile != nil },
+                set: { if !$0 { deletingProfile = nil } }
+            ),
+            presenting: deletingProfile
+        ) { profile in
+            Button(L10n.tr("删除", "Delete"), role: .destructive) {
+                deleteBookmark(profile)
+                deletingProfile = nil
+            }
+            Button(L10n.tr("取消", "Cancel"), role: .cancel) {
+                deletingProfile = nil
+            }
+        } message: { profile in
+            let label = displayName(for: profile)
+            Text(L10n.tr("确定要删除书签「\(label)」吗？保存的钥匙串凭据也会一并移除。",
+                         "Are you sure you want to delete bookmark \"\(label)\"? Saved Keychain credentials will also be removed."))
+        }
     }
 
+    // MARK: - Top 28pt Header Bar
+
     private var launchpadHeader: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "server.rack")
-                .foregroundStyle(Color.accentColor)
-            Text(L10n.tr("服务器启动台", "Servers"))
-                .fontWeight(.semibold)
+        HStack(spacing: 0) {
+            // Leading globe / pane-source switch
+            Group {
+                if let onSwitchPaneSource {
+                    Button {
+                        onSwitchPaneSource()
+                    } label: {
+                        Image(systemName: "globe")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .help(L10n.tr("切换右侧面板来源", "Switch Right Pane Source"))
+                    .accessibilityLabel(L10n.tr("切换右侧面板来源", "Switch Right Pane Source"))
+                } else {
+                    Image(systemName: "globe")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.leading, 8)
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            Picker("", selection: $activeTab) {
+            // Center flat underline tabs
+            HStack(spacing: 14) {
                 ForEach(LaunchpadSegment.allCases) { tab in
-                    Text(tab.localizedTitle).tag(tab)
+                    headerTabButton(tab)
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .accessibilityLabel(L10n.tr("启动台模式", "Launchpad Mode"))
-            .frame(width: 210)
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            if let workspace {
-                Button {
-                    workspace.v3UIStore.showImportServersSheet = true
-                } label: {
-                    Label(L10n.tr("导入服务器…", "Import Servers…"), systemImage: "square.and.arrow.down")
+            // Trailing List <-> Icon Grid toggle
+            Group {
+                if activeTab == .favorites {
+                    Button {
+                        viewMode = (viewMode == .list) ? .grid : .list
+                    } label: {
+                        Image(systemName: viewMode == .list ? "square.grid.2x2" : "list.bullet")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .help(viewMode == .list
+                          ? L10n.tr("切换到图标网格视图", "Switch to Icon Grid View")
+                          : L10n.tr("切换到列表视图", "Switch to List View"))
+                    .accessibilityLabel(viewMode == .list
+                                        ? L10n.tr("图标网格视图", "Icon Grid View")
+                                        : L10n.tr("列表视图", "List View"))
+                } else {
+                    Color.clear
+                        .frame(width: 24, height: 24)
                 }
-                .buttonStyle(.borderless)
-                .font(.caption)
-                .help(L10n.tr("从 FileZilla / Cyberduck / Transmit / ~/.ssh/config / ~/.aws 导入服务器…", "Import Servers…"))
-                .accessibilityLabel(L10n.tr("导入服务器", "Import Servers"))
-
-                Button {
-                    workspace.showSSHKeyManager = true
-                } label: {
-                    Image(systemName: "key.horizontal")
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.tr("SSH 密钥管理器…", "SSH Key Manager…"))
-                .accessibilityLabel(L10n.tr("SSH 密钥管理器", "SSH Key Manager"))
             }
-
-            Button {
-                workspace?.editingProfile = nil
-                showConnect = true
-            } label: {
-                Label(L10n.tr("新建书签", "New Bookmark"), systemImage: "plus")
-                    .labelStyle(.iconOnly)
-            }
-            .buttonStyle(.borderless)
-            .help(L10n.tr("添加新服务器书签…", "Add New Server Bookmark…"))
-            .accessibilityLabel(L10n.tr("新建服务器书签", "New Server Bookmark"))
+            .padding(.trailing, 8)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
+        .frame(height: 28)
+        .background(.bar)
+    }
+
+    private func headerTabButton(_ tab: LaunchpadSegment) -> some View {
+        let isActive = activeTab == tab
+        return Button {
+            activeTab = tab
+        } label: {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                HStack(spacing: 4) {
+                    Image(systemName: tab.systemImage)
+                        .font(.system(size: 11, weight: isActive ? .semibold : .regular))
+                    Text(tab.localizedTitle)
+                        .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                }
+                .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                .padding(.horizontal, 6)
+                Spacer(minLength: 0)
+                Rectangle()
+                    .fill(isActive ? Color.accentColor : Color.clear)
+                    .frame(height: 2)
+            }
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     // MARK: - Favorites Tab
+
     private var favoritesBody: some View {
         VStack(spacing: 0) {
-            favoritesFilterBar
+            if showInlineSearch {
+                inlineSearchBar
+                Divider()
+            }
+
+            Group {
+                if viewMode == .list {
+                    favoritesOutlineList
+                } else {
+                    favoritesIconGrid
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .focusable()
+            .focused($isOutlineFocused)
+            .focusEffectDisabled()
+            .onKeyPress(.return) {
+                guard !showInlineSearch, !showNewGroupPopover, let selectedProfile else {
+                    return .ignored
+                }
+                connectBookmark(selectedProfile)
+                return .handled
+            }
+            .onKeyPress(.upArrow) {
+                guard !showInlineSearch, !showNewGroupPopover else { return .ignored }
+                moveBookmarkSelection(delta: -1)
+                return .handled
+            }
+            .onKeyPress(.downArrow) {
+                guard !showInlineSearch, !showNewGroupPopover else { return .ignored }
+                moveBookmarkSelection(delta: 1)
+                return .handled
+            }
+
             Divider()
+            bottomActionStrip
+        }
+    }
 
-            if filteredProfiles.isEmpty {
-                favoritesEmptyState
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        let groups = ServerProfile.grouped(filteredProfiles)
-                        ForEach(groups) { group in
-                            let displayGroup = group.groupName == "未分组"
-                                ? L10n.tr("未分组", "Ungrouped")
-                                : group.groupName
+    private var inlineSearchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            TextField(
+                L10n.tr("过滤服务器…", "Filter servers…"),
+                text: $searchText
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+            .focused($isSearchFieldFocused)
+            .onExitCommand {
+                searchText = ""
+                showInlineSearch = false
+            }
 
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack(spacing: 6) {
-                                    Text(displayGroup)
-                                        .font(.caption.bold())
-                                        .foregroundStyle(.secondary)
-                                    Text("\(group.profiles.count)")
-                                        .font(.caption2.monospacedDigit())
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Color.primary.opacity(0.06))
-                                        .clipShape(Capsule())
-                                        .foregroundStyle(.secondary)
-                                }
+            Button {
+                searchText = ""
+                showInlineSearch = false
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.tr("关闭搜索", "Close Search"))
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(Color.primary.opacity(0.03))
+    }
 
-                                LazyVGrid(
-                                    columns: [GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 12)],
-                                    spacing: 12
-                                ) {
-                                    ForEach(group.profiles) { profile in
-                                        LaunchpadServerCard(
-                                            profile: profile,
-                                            onConnect: { connectBookmark(profile) },
-                                            onEdit: { editBookmark(profile) },
-                                            onDuplicate: { duplicateBookmark(profile) },
-                                            onSaveAsDroplet: { exportDroplet(profile) },
-                                            onDelete: { deleteBookmark(profile) }
-                                        )
-                                    }
-                                }
+    // MARK: - High-Density Outline List (Default)
+
+    private var favoritesOutlineList: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                let parts = partitionedGroups
+                let isSearching = !effectiveSearchQuery.isEmpty
+                let hasBookmarks = !parts.ungrouped.isEmpty || !parts.named.isEmpty
+
+                if hasBookmarks {
+                    ForEach(parts.ungrouped) { profile in
+                        outlineBookmarkRow(profile, indentLevel: 0)
+                        hairlineRowDivider
+                    }
+
+                    ForEach(parts.named) { group in
+                        let isExpanded = isSearching || !collapsedGroups.contains(group.groupName)
+                        outlineGroupRow(groupName: group.groupName, count: group.profiles.count, isExpanded: isExpanded)
+                        hairlineRowDivider
+
+                        if isExpanded {
+                            ForEach(group.profiles) { profile in
+                                outlineBookmarkRow(profile, indentLevel: 1)
+                                hairlineRowDivider
                             }
                         }
                     }
-                    .padding(16)
+                } else if isSearching && filteredSharedServers.isEmpty && filteredHistoryItems.isEmpty {
+                    searchEmptyPlaceholder
+                    hairlineRowDivider
+                } else if allProfiles.isEmpty {
+                    emptyBookmarksHintRow
+                    hairlineRowDivider
                 }
+
+                // Bottom Smart Rows: Shared Servers & History
+                sharedServersOutlineSection(isSearching: isSearching)
+                hairlineRowDivider
+                historyOutlineSection(isSearching: isSearching)
+                hairlineRowDivider
             }
         }
     }
 
-    private var favoritesFilterBar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                        .font(.caption)
-                    TextField(
-                        L10n.tr("搜索书签名称、主机、桶名或站点 URL…", "Search bookmarks, host, bucket, or site URL…"),
-                        text: $searchText
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.callout)
-
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                                .font(.caption)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(L10n.tr("清除搜索", "Clear Search"))
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                )
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    colorFilterChip(tag: nil, title: L10n.tr("全部", "All"), color: nil)
-                    ForEach(ServerColorTag.allCases.filter { $0 != .none }) { tag in
-                        colorFilterChip(tag: tag, title: tag.localizedTitle, color: tag.color)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color.primary.opacity(0.015))
+    private var hairlineRowDivider: some View {
+        Divider()
+            .opacity(0.45)
     }
 
-    private func colorFilterChip(tag: ServerColorTag?, title: String, color: Color?) -> some View {
-        let isSelected = selectedTag == tag
-        return Button {
-            selectedTag = (isSelected && tag != nil) ? nil : tag
+    private func outlineGroupRow(groupName: String, count: Int, isExpanded: Bool) -> some View {
+        Button {
+            if collapsedGroups.contains(groupName) {
+                collapsedGroups.remove(groupName)
+            } else {
+                collapsedGroups.insert(groupName)
+            }
         } label: {
-            HStack(spacing: 5) {
-                if let color {
-                    Circle()
-                        .fill(color)
-                        .frame(width: 8, height: 8)
-                }
-                Text(title)
-                    .font(.caption2.weight(isSelected ? .semibold : .regular))
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .frame(width: 12)
+
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 18)
+
+                Text(groupName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Text("\(count)")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule().fill(isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
-            )
-            .overlay(
-                Capsule().strokeBorder(isSelected ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.08), lineWidth: 1)
-            )
-            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder
-    private var favoritesEmptyState: some View {
-        if allProfiles.isEmpty {
-            ContentUnavailableView {
-                Label(L10n.tr("还没有收藏服务器", "No Favorite Servers Yet"), systemImage: "externaldrive.connected.to.line.below")
-            } description: {
-                Text(L10n.tr("添加书签以保存连接信息、颜色标签与关联本地文件夹，或直接使用快速连接。",
-                             "Save bookmarks with color tags and linked local folders, or use Quick Connect."))
-            } actions: {
-                HStack(spacing: 10) {
-                    Button(L10n.tr("快速连接", "Quick Connect")) {
-                        activeTab = .quickConnect
-                    }
-                    if let workspace {
-                        Button(L10n.tr("导入服务器…", "Import Servers…")) {
-                            workspace.v3UIStore.showImportServersSheet = true
-                        }
-                    }
-                    Button(L10n.tr("添加书签…", "Add Bookmark…")) {
-                        workspace?.editingProfile = nil
-                        showConnect = true
-                    }
-                    .buttonStyle(.glassProminent)
-                }
+    private func outlineBookmarkRow(_ profile: ServerProfile, indentLevel: Int) -> some View {
+        let isSelected = selectedBookmarkID == profile.id && activeSelection == .bookmark(profile.id)
+        return LaunchpadOutlineServerRow(
+            profile: profile,
+            displayName: displayName(for: profile),
+            subtitle: hostSummary(for: profile),
+            indentLevel: indentLevel,
+            isSelected: isSelected,
+            onSelect: {
+                selectBookmark(profile)
+            },
+            onConnect: {
+                selectBookmark(profile)
+                connectBookmark(profile)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ContentUnavailableView {
-                Label(L10n.tr("没有匹配的服务器", "No Matching Servers"), systemImage: "magnifyingglass")
-            } description: {
-                Text(L10n.tr("尝试调整搜索关键词或清除颜色标签筛选。", "Try adjusting your search or clearing the color tag filter."))
-            } actions: {
-                Button(L10n.tr("清除筛选", "Clear Filters")) {
-                    searchText = ""
-                    selectedTag = nil
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        )
+        .contextMenu {
+            bookmarkContextMenu(for: profile)
         }
     }
 
+    @ViewBuilder
+    private func sharedServersOutlineSection(isSearching: Bool) -> some View {
+        let expanded = isSharedExpanded || (isSearching && !filteredSharedServers.isEmpty)
+        let count = filteredSharedServers.count
+
+        Button {
+            isSharedExpanded.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .frame(width: 12)
+
+                Image(systemName: "folder.badge.person.crop")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 18)
+
+                Text(L10n.tr("共享服务器", "Shared Servers"))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Text(L10n.tr("\(count) 个服务器", "\(count) Servers"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 29)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+
+        if expanded {
+            if filteredSharedServers.isEmpty {
+                HStack {
+                    Text(L10n.tr("未发现局域网共享服务器", "No local shared servers discovered"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 38)
+                    Spacer()
+                }
+                .frame(height: 26)
+            } else {
+                ForEach(filteredSharedServers) { item in
+                    hairlineRowDivider
+                    sharedServerRow(item)
+                }
+            }
+        }
+    }
+
+    private func sharedServerRow(_ item: LaunchpadSharedServerItem) -> some View {
+        let isSelected = activeSelection == .shared(item.id)
+        return HStack(spacing: 7) {
+            ServerRackIcon(colorTag: "", size: 16, isSelected: isSelected)
+
+            Text(item.name)
+                .font(.system(size: 12.5))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            Text(item.subtitle.isEmpty ? "\(item.host):\(item.port)" : item.subtitle)
+                .font(.system(size: 12))
+                .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                .lineLimit(1)
+        }
+        .padding(.leading, 34)
+        .padding(.trailing, 12)
+        .frame(height: 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isSelected ? Color.accentColor : Color.clear)
+        .contentShape(Rectangle())
+        .help("\(item.protocolKind.title) · \(item.host):\(item.port)")
+        .onTapGesture(count: 2) {
+            activeSelection = .shared(item.id)
+            selectedBookmarkID = nil
+            connectSharedServer(item)
+        }
+        .simultaneousGesture(
+            TapGesture(count: 1).onEnded {
+                activeSelection = .shared(item.id)
+                selectedBookmarkID = nil
+                isOutlineFocused = true
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func historyOutlineSection(isSearching: Bool) -> some View {
+        let expanded = isHistoryExpanded || (isSearching && !filteredHistoryItems.isEmpty)
+        let latestLabel = filteredHistoryItems.first?.dateLabel ?? L10n.tr("暂无", "None")
+
+        Button {
+            isHistoryExpanded.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .frame(width: 12)
+
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 18)
+
+                Text(L10n.tr("历史记录", "History"))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Text(latestLabel)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 29)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+
+        if expanded {
+            if filteredHistoryItems.isEmpty {
+                HStack {
+                    Text(L10n.tr("暂无最近连接记录", "No recent connection history"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 38)
+                    Spacer()
+                }
+                .frame(height: 26)
+            } else {
+                ForEach(filteredHistoryItems) { item in
+                    hairlineRowDivider
+                    historyItemRow(item)
+                }
+            }
+        }
+    }
+
+    private func historyItemRow(_ item: LaunchpadHistoryItem) -> some View {
+        let isSelected = activeSelection == .history(item.id)
+        return HStack(spacing: 7) {
+            ServerRackIcon(colorTag: item.colorTag, size: 16, isSelected: isSelected)
+
+            Text(item.name.isEmpty ? item.host : item.name)
+                .font(.system(size: 12.5))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            Text("\(item.host) · \(item.dateLabel)")
+                .font(.system(size: 11.5))
+                .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                .lineLimit(1)
+        }
+        .padding(.leading, 34)
+        .padding(.trailing, 12)
+        .frame(height: 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isSelected ? Color.accentColor : Color.clear)
+        .contentShape(Rectangle())
+        .help("\(item.protocolKind.title) · \(item.host)")
+        .onTapGesture(count: 2) {
+            activeSelection = .history(item.id)
+            selectedBookmarkID = item.profileId
+            connectHistoryItem(item)
+        }
+        .simultaneousGesture(
+            TapGesture(count: 1).onEnded {
+                activeSelection = .history(item.id)
+                selectedBookmarkID = item.profileId
+                isOutlineFocused = true
+            }
+        )
+    }
+
+    private var emptyBookmarksHintRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "server.rack")
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+            Text(L10n.tr("暂无服务器书签 — 点击左下角「+」添加，或切换到「快速连接」",
+                         "No server bookmarks yet — click '+' below to add one or use Quick Connect"))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+    }
+
+    private var searchEmptyPlaceholder: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Text(L10n.tr("没有匹配的服务器", "No matching servers"))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Spacer()
+            if showInlineSearch {
+                Button(L10n.tr("清除", "Clear")) {
+                    searchText = ""
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11.5))
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+    }
+
+    // MARK: - Icon Grid View
+
+    private var favoritesIconGrid: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                let parts = partitionedGroups
+                let isSearching = !effectiveSearchQuery.isEmpty
+                let gridColumns = [GridItem(.adaptive(minimum: 104, maximum: 128), spacing: 12)]
+
+                if !parts.ungrouped.isEmpty {
+                    LazyVGrid(columns: gridColumns, spacing: 14) {
+                        ForEach(parts.ungrouped) { profile in
+                            gridBookmarkItem(profile)
+                        }
+                    }
+                }
+
+                ForEach(parts.named) { group in
+                    let expanded = isSearching || !collapsedGroups.contains(group.groupName)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button {
+                            if collapsedGroups.contains(group.groupName) {
+                                collapsedGroups.remove(group.groupName)
+                            } else {
+                                collapsedGroups.insert(group.groupName)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                                Image(systemName: "folder.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.accentColor)
+                                Text(group.groupName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text("\(group.profiles.count)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        if expanded {
+                            LazyVGrid(columns: gridColumns, spacing: 14) {
+                                ForEach(group.profiles) { profile in
+                                    gridBookmarkItem(profile)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if parts.ungrouped.isEmpty && parts.named.isEmpty {
+                    if isSearching {
+                        searchEmptyPlaceholder
+                    } else {
+                        emptyBookmarksHintRow
+                    }
+                }
+
+                Divider().opacity(0.45)
+
+                VStack(spacing: 0) {
+                    sharedServersOutlineSection(isSearching: isSearching)
+                    hairlineRowDivider
+                    historyOutlineSection(isSearching: isSearching)
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private func gridBookmarkItem(_ profile: ServerProfile) -> some View {
+        let isSelected = selectedBookmarkID == profile.id && activeSelection == .bookmark(profile.id)
+        return LaunchpadGridServerItem(
+            profile: profile,
+            displayName: displayName(for: profile),
+            subtitle: hostSummary(for: profile),
+            isSelected: isSelected,
+            onSelect: {
+                selectBookmark(profile)
+            },
+            onConnect: {
+                selectBookmark(profile)
+                connectBookmark(profile)
+            }
+        )
+        .contextMenu {
+            bookmarkContextMenu(for: profile)
+        }
+    }
+
+    // MARK: - Context Menu
+
+    @ViewBuilder
+    private func bookmarkContextMenu(for profile: ServerProfile) -> some View {
+        Button(L10n.tr("连接", "Connect")) {
+            selectBookmark(profile)
+            connectBookmark(profile)
+        }
+        Button(L10n.tr("编辑…", "Edit…")) {
+            editBookmark(profile)
+        }
+        Button(L10n.tr("复制", "Duplicate")) {
+            duplicateBookmark(profile)
+        }
+
+        Menu(L10n.tr("颜色标签", "Color Tag")) {
+            let currentTag = ServerColorTag(tagString: profile.colorTag)
+            ForEach(ServerColorTag.allCases) { tag in
+                Button {
+                    setColorTag(tag, for: profile)
+                } label: {
+                    HStack {
+                        if currentTag == tag {
+                            Image(systemName: "checkmark")
+                        }
+                        Text(tag.localizedTitle)
+                    }
+                }
+            }
+        }
+
+        Button(L10n.tr("导出 Droplet…", "Export Droplet…")) {
+            exportDroplet(profile)
+        }
+
+        Divider()
+
+        Button(L10n.tr("删除…", "Delete…"), role: .destructive) {
+            deletingProfile = profile
+        }
+    }
+
+    // MARK: - Bottom 28pt Action Strip
+
+    private var bottomActionStrip: some View {
+        HStack(spacing: 4) {
+            Button {
+                workspace?.editingProfile = nil
+                showConnect = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help(L10n.tr("添加服务器书签…", "Add Server Bookmark…"))
+            .accessibilityLabel(L10n.tr("添加服务器书签", "Add Server Bookmark"))
+
+            Button {
+                newGroupName = selectedProfile?.group ?? ""
+                showNewGroupPopover = true
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 12))
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help(L10n.tr("新建分组文件夹…", "New Group Folder…"))
+            .accessibilityLabel(L10n.tr("新建分组文件夹", "New Group Folder"))
+            .popover(isPresented: $showNewGroupPopover, arrowEdge: .top) {
+                newGroupPopoverContent
+            }
+
+            Button {
+                if let selectedProfile {
+                    editBookmark(selectedProfile)
+                }
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.system(size: 12))
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(selectedProfile == nil)
+            .help(L10n.tr("编辑所选服务器…", "Edit Selected Server…"))
+            .accessibilityLabel(L10n.tr("编辑所选服务器", "Edit Selected Server"))
+
+            Spacer()
+
+            Menu {
+                if let workspace {
+                    Button(L10n.tr("导入服务器书签…", "Import Server Bookmarks…")) {
+                        workspace.v3UIStore.showImportServersSheet = true
+                    }
+                    Button(L10n.tr("从 ~/.ssh/config 导入主机", "Import ~/.ssh/config Hosts")) {
+                        _ = workspace.importSSHConfigHosts()
+                    }
+                    Button(L10n.tr("导出书签 (JSON)…", "Export Bookmarks (JSON)…")) {
+                        exportBookmarksJSON(workspace: workspace)
+                    }
+                    Divider()
+                    Button(L10n.tr("SSH 密钥管理器…", "SSH Key Manager…")) {
+                        workspace.showSSHKeyManager = true
+                    }
+                } else {
+                    Button(L10n.tr("添加服务器书签…", "Add Server Bookmark…")) {
+                        showConnect = true
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 26)
+            .help(L10n.tr("更多书签操作", "More Bookmark Actions"))
+            .accessibilityLabel(L10n.tr("更多书签操作", "More Bookmark Actions"))
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 28)
+        .background(.bar)
+    }
+
+    private var newGroupPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(selectedProfile != nil
+                 ? L10n.tr("移动所选服务器到分组", "Move Selected Server to Group")
+                 : L10n.tr("新建服务器分组", "New Server Group"))
+                .font(.headline)
+
+            TextField(
+                L10n.tr("分组名称（例如：生产环境）", "Group name (e.g. Production)"),
+                text: $newGroupName
+            )
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 240)
+            .onSubmit {
+                commitNewGroup()
+            }
+
+            HStack {
+                Button(L10n.tr("取消", "Cancel")) {
+                    showNewGroupPopover = false
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button(selectedProfile != nil ? L10n.tr("应用", "Apply") : L10n.tr("创建并添加服务器…", "Create & Add Server…")) {
+                    commitNewGroup()
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(newGroupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(14)
+    }
+
     // MARK: - Quick Connect Tab
+
     private var quickConnectBody: some View {
         VStack(spacing: 0) {
             Form {
@@ -436,18 +1293,106 @@ struct ServersLaunchpadView: View {
                 .buttonStyle(.glassProminent)
                 .keyboardShortcut(.defaultAction)
             }
-            .padding(14)
-            .background(.ultraThinMaterial)
+            .padding(12)
+            .background(.bar)
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Helpers & Actions
+
+    private func displayName(for profile: ServerProfile) -> String {
+        let trimmedName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty { return trimmedName }
+        let trimmedHost = profile.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedHost.isEmpty { return trimmedHost }
+        return LaunchpadInspectorHelpers.endpointSummary(for: profile)
+    }
+
+    private func hostSummary(for profile: ServerProfile) -> String {
+        let trimmedHost = profile.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedHost.isEmpty ? LaunchpadInspectorHelpers.endpointSummary(for: profile) : trimmedHost
+    }
+
+    private func selectBookmark(_ profile: ServerProfile) {
+        selectedBookmarkID = profile.id
+        activeSelection = .bookmark(profile.id)
+        isOutlineFocused = true
+    }
+
+    private func moveBookmarkSelection(delta: Int) {
+        let items = visibleOrderedBookmarks
+        guard !items.isEmpty else { return }
+        if let current = selectedBookmarkID,
+           let idx = items.firstIndex(where: { $0.id == current }) {
+            let nextIdx = max(0, min(items.count - 1, idx + delta))
+            selectBookmark(items[nextIdx])
+        } else {
+            selectBookmark(items[0])
+        }
+    }
+
+    private func commitNewGroup() {
+        let trimmed = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        showNewGroupPopover = false
+
+        if let selectedProfile, let workspace,
+           let idx = workspace.profiles.firstIndex(where: { $0.id == selectedProfile.id }) {
+            workspace.profiles[idx].group = trimmed
+            workspace.persist()
+            collapsedGroups.remove(trimmed)
+        } else {
+            workspace?.editingProfile = ServerProfile(group: trimmed)
+            showConnect = true
+        }
+    }
+
+    private func setColorTag(_ tag: ServerColorTag, for profile: ServerProfile) {
+        guard let workspace else { return }
+        if let idx = workspace.profiles.firstIndex(where: { $0.id == profile.id }) {
+            workspace.profiles[idx].colorTag = tag.rawValue
+            workspace.persist()
+        }
+    }
+
     private func connectBookmark(_ profile: ServerProfile) {
         if let workspace {
             workspace.connectSavedApplyingFolderLink(profile)
         } else {
             showConnect = true
         }
+    }
+
+    private func connectSharedServer(_ item: LaunchpadSharedServerItem) {
+        if let onConnectSharedServer {
+            onConnectSharedServer(item)
+            return
+        }
+        qcProfile = ServerProfile(
+            name: item.name,
+            host: item.host,
+            port: item.port,
+            protocolKind: item.protocolKind
+        )
+        activeTab = .quickConnect
+    }
+
+    private func connectHistoryItem(_ item: LaunchpadHistoryItem) {
+        if let profileId = item.profileId,
+           let matched = allProfiles.first(where: { $0.id == profileId }) {
+            connectBookmark(matched)
+            return
+        }
+        if let snapshot = item.profileSnapshot {
+            connectBookmark(snapshot)
+            return
+        }
+        qcProfile = ServerProfile(
+            name: item.name,
+            host: item.host,
+            protocolKind: item.protocolKind
+        )
+        activeTab = .quickConnect
     }
 
     private func editBookmark(_ profile: ServerProfile) {
@@ -477,7 +1422,27 @@ struct ServersLaunchpadView: View {
     }
 
     private func deleteBookmark(_ profile: ServerProfile) {
+        if selectedBookmarkID == profile.id {
+            selectedBookmarkID = nil
+            activeSelection = nil
+        }
         workspace?.deleteProfile(profile)
+    }
+
+    private func exportBookmarksJSON(workspace: Workspace) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "AetherBookmarks.json"
+        panel.allowedContentTypes = [.json]
+        if panel.runModal() == .OK, let url = panel.url, let data = workspace.exportBookmarksJSON() {
+            do {
+                try data.write(to: url)
+            } catch {
+                workspace.error = L10n.tr(
+                    "导出书签失败: \(error.localizedDescription)",
+                    "Failed to export bookmarks: \(error.localizedDescription)"
+                )
+            }
+        }
     }
 
     private func connectQuickForm() {
@@ -508,124 +1473,106 @@ struct ServersLaunchpadView: View {
     }
 }
 
-// MARK: - Launchpad Server Card
+// MARK: - High-Density Outline Server Row
 
-private struct LaunchpadServerCard: View {
+private struct LaunchpadOutlineServerRow: View {
     let profile: ServerProfile
+    let displayName: String
+    let subtitle: String
+    let indentLevel: Int
+    let isSelected: Bool
+    let onSelect: () -> Void
     let onConnect: () -> Void
-    let onEdit: () -> Void
-    let onDuplicate: () -> Void
-    let onSaveAsDroplet: () -> Void
-    let onDelete: () -> Void
-
-    @State private var isHovering = false
-
-    private var tagColor: Color? {
-        ServerColorTag(tagString: profile.colorTag).color
-    }
-
-    private var displayTitle: String {
-        let trimmedName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedName.isEmpty { return trimmedName }
-        let trimmedHost = profile.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedHost.isEmpty { return trimmedHost }
-        return LaunchpadInspectorHelpers.endpointSummary(for: profile)
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                if let tagColor {
-                    Circle()
-                        .fill(tagColor)
-                        .frame(width: 9, height: 9)
-                } else {
-                    Image(systemName: "server.rack")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        HStack(spacing: 8) {
+            ServerRackIcon(colorTag: profile.colorTag, size: 16, isSelected: isSelected)
 
-                Text(displayTitle)
-                    .font(.headline)
-                    .lineLimit(1)
-
-                Spacer()
-
-                ProtocolBadge(protocolKind: profile.protocolKind)
-            }
-
-            Text(LaunchpadInspectorHelpers.endpointSummary(for: profile))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(displayName)
+                .font(.system(size: 12.5))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
                 .lineLimit(1)
+                .truncationMode(.tail)
 
-            HStack(spacing: 6) {
-                if !profile.defaultLocalPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let folderName = URL(fileURLWithPath: profile.defaultLocalPath).lastPathComponent
-                    Label(folderName.isEmpty ? profile.defaultLocalPath : folderName, systemImage: "folder.fill")
-                        .font(.caption2)
-                        .lineLimit(1)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.05))
-                        .clipShape(Capsule())
-                        .foregroundStyle(.secondary)
-                        .help(L10n.tr("关联本地目录: \(profile.defaultLocalPath)", "Linked Local Folder: \(profile.defaultLocalPath)"))
-                }
+            Spacer(minLength: 8)
 
-                if !profile.siteURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let siteLabel = URL(string: profile.siteURL)?.host ?? profile.siteURL
-                    Label(siteLabel, systemImage: "globe")
-                        .font(.caption2)
-                        .lineLimit(1)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.1))
-                        .clipShape(Capsule())
-                        .foregroundStyle(Color.accentColor)
-                        .help(profile.siteURL)
-                }
-
-                Spacer(minLength: 0)
-
-                if (profile.trustedHostKey ?? "").isEmpty == false {
-                    Image(systemName: "lock.shield.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.green)
-                        .help(L10n.tr("已保存主机公钥指纹", "Trusted host key fingerprint stored"))
-                }
-
-                Button(L10n.tr("连接", "Connect")) {
-                    onConnect()
-                }
-                .buttonStyle(.glassProminent)
-                .controlSize(.mini)
-            }
+            Text(subtitle)
+                .font(.system(size: 12))
+                .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(
-                    isHovering ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
-                    lineWidth: 1
-                )
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 12))
-        .onHover { hovering in
-            isHovering = hovering
-        }
+        .padding(.leading, indentLevel > 0 ? 32 : 12)
+        .padding(.trailing, 12)
+        .frame(height: 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isSelected ? Color.accentColor : Color.clear)
+        .contentShape(Rectangle())
+        .help("\(profile.protocolKind.title) · \(LaunchpadInspectorHelpers.endpointSummary(for: profile))")
         .onTapGesture(count: 2) {
             onConnect()
         }
-        .contextMenu {
-            Button(L10n.tr("连接", "Connect")) { onConnect() }
-            Button(L10n.tr("编辑书签…", "Edit Bookmark…")) { onEdit() }
-            Button(L10n.tr("创建副本", "Duplicate")) { onDuplicate() }
-            Button(L10n.tr("存储为 Droplet…", "Save as Droplet…")) { onSaveAsDroplet() }
-            Divider()
-            Button(L10n.tr("删除", "Delete"), role: .destructive) { onDelete() }
+        .simultaneousGesture(
+            TapGesture(count: 1).onEnded {
+                onSelect()
+            }
+        )
+    }
+}
+
+// MARK: - Icon Grid Server Item
+
+private struct LaunchpadGridServerItem: View {
+    let profile: ServerProfile
+    let displayName: String
+    let subtitle: String
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onConnect: () -> Void
+
+    var body: some View {
+        VStack(spacing: 5) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isSelected ? Color.primary.opacity(0.1) : Color.clear)
+                    .frame(width: 60, height: 56)
+
+                ServerRackIcon(colorTag: profile.colorTag, size: 42, isSelected: isSelected)
+            }
+
+            Text(displayName)
+                .font(.system(size: 11.5, weight: isSelected ? .medium : .regular))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(isSelected ? Color.accentColor : Color.clear)
+                )
+
+            if !subtitle.isEmpty && subtitle != displayName {
+                Text(subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
         }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .help("\(profile.protocolKind.title) · \(LaunchpadInspectorHelpers.endpointSummary(for: profile))")
+        .onTapGesture(count: 2) {
+            onConnect()
+        }
+        .simultaneousGesture(
+            TapGesture(count: 1).onEnded {
+                onSelect()
+            }
+        )
     }
 }
 

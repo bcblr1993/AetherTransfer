@@ -18,8 +18,8 @@ sections:
         en: The first time you open a terminal at the current location, macOS asks for permission to control ApexTerm or Terminal.
   - heading: { zh: "视图、规则、同步、日志与自动化", en: "Views, rules, sync, transcripts, and automation" }
     list:
-      - zh: 工具栏可在列表、级联分栏、缩略图网格与画廊视图间切换，通过 View Options（⌘J）调整视图参数，并可切换聚焦模式、双栏来源或使用 Raw 命令控制台；在 Launchpad 中可配置文件夹关联与颜色标签。
-        en: Switch between List, cascading Miller Columns, Thumbnail Grid, and Gallery Split views, customize layout via View Options (⌘J), toggle Focus Mode or dual-pane sources, open the Raw Command Console, and configure Folder Linking and color tags in the Servers Launchpad.
+      - zh: 标题栏集成多标签页与右上角四枚按钮（传输 ⇅ 弹出面板、操作 ⚙️、检查器 ⓘ、搜索 🔍）；点击窗格顶部头栏即可展开 Places 常用位置栏，在原生树形列表（可展开文件夹）、级联分栏、缩略图网格与画廊视图间切换，通过 View Options（⌘J）调整参数，并在高密度 Server Outline 中使用 Bonjour 局域网发现、连接历史与文件夹关联。
+        en: The 38pt unified titlebar houses tabs and four trailing controls (Transfers ⇅ popover, Actions ⚙️, Inspector ⓘ, Search 🔍); toggle the compact Places bar from each pane header, switch between the native expandable tree list, cascading Miller Columns, Thumbnail Grid, and Gallery Split views, customize layout via View Options (⌘J), and use Bonjour LAN discovery, Connection History, and Folder Linking in the Server Outline.
       - zh: 在「设置 → 文件与编辑器」配置双击行为、默认传输模式（自动/ASCII/二进制）与按扩展名指定自定义编辑器；在「设置 → 规则」配置 Skip Rules 与 ASCII 扩展名；目录同步支持时差补偿、Simulate 干跑与 CSV/Markdown 导出；在底部抽屉「协议日志」中查看或导出经自动脱敏的连接与传输记录。
         en: Configure double-click actions, transfer modes (Automatic/ASCII/Binary), and per-extension custom editors in Settings → Files & Editors; configure Skip Rules and ASCII extensions in Settings → Rules; use time-offset, Simulate dry-run, and CSV/Markdown export in Folder Sync; and inspect or export redacted Transcript logs from the bottom drawer.
       - zh: 可导出 Finder 上传 Droplet 小应用，或通过 `.aethersync` 零知识加密保险箱跨 Mac 迁移书签配置（需妥善保管主密码）。

@@ -122,7 +122,8 @@ final class RulesAndTranscriptStore: ObservableObject {
     private enum DefaultsKey {
         static let copyURLAfterUpload = "com.aethernative.AetherTransfer.copyURLAfterUpload"
         static let preserveModificationDates = "com.aethernative.AetherTransfer.preserveModificationDates"
-        static let defaultShowHidden = "com.aethernative.AetherTransfer.defaultShowHidden"
+        static let defaultShowHidden = "com.aethernative.AetherTransfer.v4.defaultShowHidden"
+        static let isActivityDrawerVisible = "com.aethernative.AetherTransfer.v4.isActivityDrawerVisible"
         static let defaultViewMode = "com.aethernative.AetherTransfer.defaultViewMode"
         static let defaultFocusPane = "com.aethernative.AetherTransfer.defaultFocusPane"
         static let doubleClickBehavior = "com.aethernative.AetherTransfer.doubleClickBehavior"
@@ -174,8 +175,11 @@ final class RulesAndTranscriptStore: ObservableObject {
     @Published var lastUploadedURLString: String?
     @Published private(set) var detectedTerminal: (kind: TerminalAppKind, appURL: URL?)
 
-    @Published var isActivityDrawerVisible: Bool = true {
-        didSet { workspace?.objectWillChange.send() }
+    @Published var isActivityDrawerVisible: Bool {
+        didSet {
+            UserDefaults.standard.set(isActivityDrawerVisible, forKey: DefaultsKey.isActivityDrawerVisible)
+            workspace?.objectWillChange.send()
+        }
     }
     @Published var activeDrawerTab: ActivityDrawerTab = .queue {
         didSet { workspace?.objectWillChange.send() }
@@ -230,12 +234,11 @@ final class RulesAndTranscriptStore: ObservableObject {
         }
 
         self.preferredExternalEditorPath = defaults.string(forKey: DefaultsKey.preferredExternalEditorPath) ?? ""
+        self.isActivityDrawerVisible = defaults.object(forKey: DefaultsKey.isActivityDrawerVisible) as? Bool ?? false
 
-        if defaults.object(forKey: DefaultsKey.defaultShowHidden) != nil {
-            let savedHidden = defaults.bool(forKey: DefaultsKey.defaultShowHidden)
-            if workspace.showHidden != savedHidden {
-                workspace.showHidden = savedHidden
-            }
+        let savedHidden = defaults.object(forKey: DefaultsKey.defaultShowHidden) as? Bool ?? false
+        if workspace.showHidden != savedHidden {
+            workspace.showHidden = savedHidden
         }
         if let rawMode = defaults.string(forKey: DefaultsKey.defaultViewMode),
            let savedMode = FileViewMode(rawValue: rawMode),

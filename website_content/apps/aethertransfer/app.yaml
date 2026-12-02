@@ -22,8 +22,8 @@ cardStats:
   - value: "本机 / Local"
     label: { zh: Keychain 凭据 · 脱敏日志 · 无追踪, en: "Keychain · Redacted Logs · No Tracking" }
 notice:
-  zh: "0.3.0 带来 Transmit 5 深度对齐：新增 FTP Active/ASCII 与原始命令控制台、S3 预设 / ListBuckets / AWS STS AssumeRole + MFA、FileZilla/Cyberduck/Transmit/SSH/AWS 书签导入、防 Zip-Slip 解压、编辑器查找替换与多编码、高级同步干跑与 CSV 导出、Files 偏好设置及 View Options。"
-  en: "Version 0.3.0 delivers deep Transmit 5 parity: FTP Active/ASCII modes and Raw Command Console, S3 presets / ListBuckets / AWS STS AssumeRole + MFA, bookmark importers (FileZilla/Cyberduck/Transmit/SSH/AWS), safe Zip extraction, editor Find & Replace + multi-encoding, Sync dry-run & CSV export, Files preferences, and View Options."
+  zh: "0.4.0 带来 Transmit 5 界面重塑与原生架构对齐：零侧边栏双栏工作区、38pt 统一紧凑标题栏标签页与四枚单色工具按钮（传输 ⇅ / 操作 ⚙️ / 检查器 ⓘ / 搜索 🔍）、原生 NSOutlineView 三列树形文件浏览器（懒加载目录展开）、Places 快捷栏、高密度 Server Outline 启动台（Bonjour 局域网发现 + 非秘密连接历史）、⇅ Transfers 弹出面板及 0 字节断点暂存清理。"
+  en: "Version 0.4.0 delivers a Transmit 5 UI parity overhaul: a zero-sidebar dual-pane workspace, a 38pt unified compact titlebar tab strip with four monochrome glyphs (Transfers ⇅, Actions ⚙️, Inspector ⓘ, Search 🔍), a native NSOutlineView 3-column tree browser with lazy folder expansion, a compact Places bar, a high-density Server Outline (Bonjour LAN discovery + secret-free Connection History), a ⇅ Transfers popover, and 0-byte resume staging cleanup."
 hero:
   eyebrow: { zh: 文件传输 · 原生 Mac, en: File transfer · Native Mac }
   title: { zh: "文件两端，\n尽在掌握。", en: "Two sides.\nOne clear workspace." }
@@ -43,16 +43,16 @@ features:
       body:
         zh: 支持 SFTP、FTP（Active/Passive 与 ASCII/Binary/Auto）、隐式与显式 FTPS (AUTH TLS)、WebDAV / HTTPS、Amazon S3（含服务商预设、ListBuckets 与 AWS STS AssumeRole + MFA）/ Cloudflare R2 / MinIO、Backblaze B2、Azure Blob 与 OpenStack Swift，并内置脱敏的 Raw FTP/SFTP 命令控制台。
         en: Supports SFTP, FTP (Active/Passive and ASCII/Binary/Auto), Implicit and Explicit FTPS (AUTH TLS), WebDAV / HTTPS, Amazon S3 (provider presets, ListBuckets, and AWS STS AssumeRole + MFA) / Cloudflare R2 / MinIO, Backblaze B2, Azure Blob, and OpenStack Swift, plus a sanitized Raw FTP/SFTP Command Console.
-    - kicker: { zh: 浏览与视图, en: Browse & Views }
-      title: { zh: "多种视图、View Options 与启动台", en: "Four views, View Options, and Launchpad" }
+    - kicker: { zh: "浏览与视图", en: "Browse & Views" }
+      title: { zh: "零侧边栏双栏、NSOutlineView 树形浏览与 Server Outline", en: "Zero-sidebar dual panes, NSOutlineView tree, and Server Outline" }
       body:
-        zh: 提供列表、级联 Miller 分栏、缩略图网格与画廊预览视图，支持 View Options（⌘J）图标与列定制、聚焦模式及本地⇄本地 / 服务器⇄服务器双栏传输。Servers Launchpad 支持颜色标签筛选、文件夹关联、常用位置与 FileZilla/Cyberduck/Transmit/SSH/AWS 书签导入。
-        en: Switch between List, cascading Miller Columns, resizable Thumbnail Grid, and Gallery Split views with View Options (⌘J), Focus Mode, and Local⇄Local or Server⇄Server pane switching. Servers Launchpad adds color tags, Folder Linking, Custom Places, and bookmark importers for FileZilla, Cyberduck, Transmit, SSH, and AWS.
-    - kicker: { zh: 传输与日志, en: Transfer & Log }
-      title: { zh: 可靠队列、守护与脱敏协议日志, en: "Reliable queue, transfer guard, and redacted transcripts" }
+        zh: 移除常驻侧边栏，采用 38pt 统一标题栏标签页与 Places 快捷栏，提供原生 NSOutlineView 三列树形列表（支持懒加载目录展开）、级联 Miller 分栏、缩略图网格与画廊预览及 View Options（⌘J）。高密度 Server Outline 启动台集成颜色标签、文件夹关联、Bonjour 局域网发现、非秘密连接历史与多客户端书签导入。
+        en: Drops the permanent sidebar for a 38pt unified titlebar tab strip and compact Places bar, pairing a native NSOutlineView 3-column tree (with lazy folder expansion) with cascading Miller Columns, resizable Thumbnail Grid, Gallery Split views, and View Options (⌘J). The high-density Server Outline adds color tags, Folder Linking, Bonjour LAN discovery, secret-free Connection History, and multi-client bookmark importers.
+    - kicker: { zh: "传输与日志", en: "Transfer & Log" }
+      title: { zh: "Transfers 弹出面板、可靠队列与脱敏协议日志", en: "Transfers popover, reliable queue, and redacted transcripts" }
       body:
-        zh: 有界并发队列支持暂停、取消、置顶、一键重试、限速、Merge 文件夹合并、断点续传、安全 Zip 解压（防 Zip-Slip）与活跃传输关闭/断连守护。底部抽屉集成可筛选的协议日志（Transcript），自动脱敏密码、Token 与 URL 凭据。
-        en: A bounded concurrent queue supports pause, cancel, move to top, retry all failed, bandwidth limits, folder merge, verified resume, Zip-Slip-safe archive extraction, and active-transfer close/disconnect guards. The bottom drawer includes a searchable Transcript log that automatically redacts passwords, tokens, and URL userinfo.
+        zh: 标题栏 ⇅ 按钮实时呈现进度环与活跃计数，点击展开 Transfers 弹出面板；有界并发队列支持暂停、取消、置顶、一键重试、限速、Merge 文件夹合并、断点续传（含 0 字节孤立暂存自动清理）、安全 Zip 解压与活跃传输守护，底部抽屉集成自动脱敏的协议日志（Transcript）。
+        en: The titlebar ⇅ button shows a live progress ring and active count opening a Transfers popover, backed by a bounded concurrent queue with pause, cancel, move to top, retry all failed, bandwidth limits, folder merge, verified resume (with orphaned 0-byte staging cleanup), Zip-Slip-safe archive extraction, transfer guards, and redacted Transcript logs.
     - kicker: { zh: 同步与规则, en: Sync & Rules }
       title: { zh: "先模拟后同步，支持时差补偿与 CSV 报告", en: "Dry-run sync with time offset, filters, and CSV export" }
       body:

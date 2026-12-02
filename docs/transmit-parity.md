@@ -2,6 +2,19 @@
 
 依据：本机 Transmit 协议菜单与 Panic 官方功能/协议文档（2026-10-07）。目标是等价的文件传输工作流，使用自己的品牌、代码与原生 macOS 26 Liquid Glass 设计。
 
+## 已完成对齐（v0.4.0 界面重塑与原生架构对齐）
+
+- **零侧边栏双栏工作区与 38pt 统一紧凑标题栏（`TitlebarChromeView`）**：
+  - 移除常驻左侧边栏，窗口采用 `.unifiedCompact` 38pt 统一标题栏，内嵌多标签页条（`TitlebarTabStripView`）与右上角四枚单色控制按钮（`⇅` Transfers 进度环、`⚙️` 操作菜单、`ⓘ` 检查器、`🔍` 可折叠搜索框）。
+  - 点击 `⇅` 按钮展开 `TransfersPopoverView` 快速查看活跃与近期传输、暂停/恢复、取消、重试或切换到底部完整队列与协议日志抽屉。
+- **原生 `NSOutlineView` 三列树形浏览器与 Places 快捷栏**：
+  - 列表模式升级为原生 AppKit `NSOutlineView`（`OutlineFileTableView`：Name / Size / Date Modified 三列），支持文件夹展开三角懒加载子目录、多行选择、拖拽上传下载与键盘导航。
+  - 每个窗格配备 28pt 紧凑头栏与可切换的 Places 常用位置栏（`PaneHeaderAndPlacesView`）。
+- **高密度 Server Outline、Bonjour 局域网发现与非秘密连接历史**：
+  - 未连接启动台（`ServersLaunchpadView`）重构为 Transmit 5 风格的高密度 Server Outline，集成内联 Quick Connect、Bonjour 局域网服务发现（`BonjourServerDiscovery`：`_sftp-ssh._tcp`、`_ftp._tcp`、`_webdav._tcp`）、仅保存非秘密字段的 `ConnectionHistoryStore`（严禁写入密码或密钥，拒绝符号链接）及 28pt 底部栏。
+- **断点续传 0 字节暂存清理**：
+  - `ResumeTransferStore.cleanupOrphanedZeroByteStagingFiles` 自动识别并清理无活动断点记录的孤立 0 字节 `.aethertransfer-resume-*.part` 暂存文件。
+
 ## 已完成对齐（v0.3.0 深度对齐）
 
 - **FTP 高级连接选项与原始命令控制台**：
@@ -65,7 +78,8 @@
 2. 双栏与任务队列、递归/冲突/续传/编辑/文件管理的完整核心工作流。（已完成）
 3. 全协议引擎（WebDAV/S3/R2/B2/Azure/Swift/Explicit FTPS）、Miller 分栏/画廊/聚焦模式、Servers Launchpad、三标签检查器、规则引擎、脱敏日志、Droplets 与 `.aethersync`。（已完成 `v0.2.0`）
 4. 深度工作流对齐：FTP Active/Passive & ASCII/Binary、Raw FTP/SFTP 控制台、S3 预设 / `ListBuckets` / AWS STS `AssumeRole` + MFA、跨客户端书签导入、防 Zip-Slip 解压、编辑器查找替换与多编码、高级同步（时差补偿/干跑/CSV）、Files 偏好设置、View Options、断连守护与菜单快捷键。（已完成 `v0.3.0`）
-5. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
+5. Transmit 5 界面重塑与原生架构对齐：零侧边栏 38pt 统一标题栏标签页与四枚单色工具按钮、原生 `NSOutlineView` 三列树形文件浏览器、28pt 窗格头栏与 Places 栏、高密度 Server Outline（Bonjour + 连接历史）、`⇅` Transfers 弹出面板与 0 字节暂存清理。（已完成 `v0.4.0`）
+6. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
 
 参考：
 - https://help.panic.com/transmit/transmit5/features/

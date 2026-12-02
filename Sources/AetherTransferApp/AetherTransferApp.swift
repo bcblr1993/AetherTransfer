@@ -14,6 +14,7 @@ import AetherTransferCore
         }
         .handlesExternalEvents(matching: ["*"])
         .defaultSize(width: 1280, height: 820)
+        .windowToolbarStyle(.unifiedCompact)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button(L10n.tr("检查更新…", "Check for Updates…")) {
@@ -108,6 +109,11 @@ import AetherTransferCore
                 Button(L10n.tr("刷新", "Refresh")) {
                     workspace.refreshLocal()
                     workspace.refreshRemote()
+                    if workspace.layout.rightPaneSource == .secondLocal {
+                        workspace.layout.refreshSecondLocal(showHidden: workspace.showHidden)
+                    } else if workspace.layout.rightPaneSource == .secondRemote {
+                        workspace.layout.refreshSecondRemote(workspace: workspace)
+                    }
                 }
                 .keyboardShortcut("r", modifiers: [.command])
 
@@ -129,32 +135,95 @@ import AetherTransferCore
 
             CommandGroup(after: .sidebar) {
                 Button {
-                    workspace.v3UIStore.displayMode = .list
+                    workspace.setFocusedPaneDisplayMode(.list)
                 } label: {
-                    Label(BrowserDisplayMode.list.localizedTitle, systemImage: workspace.v3UIStore.displayMode == .list ? "checkmark" : BrowserDisplayMode.list.systemImage)
+                    Label(
+                        BrowserDisplayMode.list.localizedTitle,
+                        systemImage: workspace.focusedPaneDisplayMode == .list ? "checkmark" : BrowserDisplayMode.list.systemImage
+                    )
                 }
                 .keyboardShortcut("1", modifiers: [.command])
 
                 Button {
-                    workspace.v3UIStore.displayMode = .columns
+                    workspace.setFocusedPaneDisplayMode(.columns)
                 } label: {
-                    Label(BrowserDisplayMode.columns.localizedTitle, systemImage: workspace.v3UIStore.displayMode == .columns ? "checkmark" : BrowserDisplayMode.columns.systemImage)
+                    Label(
+                        BrowserDisplayMode.columns.localizedTitle,
+                        systemImage: workspace.focusedPaneDisplayMode == .columns ? "checkmark" : BrowserDisplayMode.columns.systemImage
+                    )
                 }
                 .keyboardShortcut("2", modifiers: [.command])
 
                 Button {
-                    workspace.v3UIStore.displayMode = .icons
+                    workspace.setFocusedPaneDisplayMode(.icons)
                 } label: {
-                    Label(BrowserDisplayMode.icons.localizedTitle, systemImage: workspace.v3UIStore.displayMode == .icons ? "checkmark" : BrowserDisplayMode.icons.systemImage)
+                    Label(
+                        BrowserDisplayMode.icons.localizedTitle,
+                        systemImage: workspace.focusedPaneDisplayMode == .icons ? "checkmark" : BrowserDisplayMode.icons.systemImage
+                    )
                 }
                 .keyboardShortcut("3", modifiers: [.command])
 
                 Button {
-                    workspace.v3UIStore.displayMode = .gallery
+                    workspace.setFocusedPaneDisplayMode(.gallery)
                 } label: {
-                    Label(BrowserDisplayMode.gallery.localizedTitle, systemImage: workspace.v3UIStore.displayMode == .gallery ? "checkmark" : BrowserDisplayMode.gallery.systemImage)
+                    Label(
+                        BrowserDisplayMode.gallery.localizedTitle,
+                        systemImage: workspace.focusedPaneDisplayMode == .gallery ? "checkmark" : BrowserDisplayMode.gallery.systemImage
+                    )
                 }
                 .keyboardShortcut("4", modifiers: [.command])
+
+                Divider()
+
+                Button {
+                    workspace.layout.focusMode = .localOnly
+                } label: {
+                    Label(
+                        WorkspaceFocusMode.localOnly.localizedTitle,
+                        systemImage: workspace.layout.focusMode == .localOnly ? "checkmark" : "sidebar.left"
+                    )
+                }
+                .keyboardShortcut("1", modifiers: [.command, .option])
+
+                Button {
+                    workspace.layout.focusMode = .dualPane
+                } label: {
+                    Label(
+                        WorkspaceFocusMode.dualPane.localizedTitle,
+                        systemImage: workspace.layout.focusMode == .dualPane ? "checkmark" : "rectangle.split.2x1"
+                    )
+                }
+                .keyboardShortcut("2", modifiers: [.command, .option])
+
+                Button {
+                    workspace.layout.focusMode = .remoteOnly
+                } label: {
+                    Label(
+                        WorkspaceFocusMode.remoteOnly.localizedTitle,
+                        systemImage: workspace.layout.focusMode == .remoteOnly ? "checkmark" : "sidebar.right"
+                    )
+                }
+                .keyboardShortcut("3", modifiers: [.command, .option])
+
+                Divider()
+
+                Toggle(
+                    L10n.tr("显示常用位置栏", "Show Places Bar"),
+                    isOn: Binding(
+                        get: { workspace.appearance.showPlacesBar },
+                        set: { workspace.appearance.showPlacesBar = $0 }
+                    )
+                )
+
+                Toggle(
+                    L10n.tr("显示状态栏", "Show Status Bar"),
+                    isOn: Binding(
+                        get: { workspace.appearance.showStatusBar },
+                        set: { workspace.appearance.showStatusBar = $0 }
+                    )
+                )
+                .keyboardShortcut("/", modifiers: [.command])
 
                 Divider()
 
@@ -193,15 +262,15 @@ import AetherTransferCore
 
             CommandMenu(L10n.tr("转到", "Go")) {
                 Button(L10n.tr("后退", "Back")) {
-                    workspace.goBack(remote: workspace.connectedProfile != nil)
+                    workspace.goBackPane(role: workspace.focusedPaneRole, layout: workspace.layout)
                 }
                 .keyboardShortcut("[", modifiers: [.command])
                 Button(L10n.tr("前进", "Forward")) {
-                    workspace.goForward(remote: workspace.connectedProfile != nil)
+                    workspace.goForwardPane(role: workspace.focusedPaneRole, layout: workspace.layout)
                 }
                 .keyboardShortcut("]", modifiers: [.command])
                 Button(L10n.tr("上一级文件夹", "Enclosing Folder")) {
-                    workspace.parent(remote: workspace.connectedProfile != nil)
+                    workspace.parentPane(role: workspace.focusedPaneRole, layout: workspace.layout)
                 }
                 .keyboardShortcut(.upArrow, modifiers: [.command])
                 Button(L10n.tr("前往文件夹…", "Go to Folder…")) {
@@ -212,7 +281,7 @@ import AetherTransferCore
                 Divider()
 
                 Button(L10n.tr("在终端中打开", "Open in Terminal")) {
-                    workspace.openTerminal(remote: workspace.connectedProfile != nil)
+                    workspace.openTerminal(remote: workspace.focusedPaneRole.isRemote)
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
 

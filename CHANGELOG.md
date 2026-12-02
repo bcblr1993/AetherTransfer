@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.0] - 2026-12-02
+
+- feat(ui): redesign workspace to Transmit 5 zero-sidebar dual-pane chrome (`TitlebarChromeView`) with a 38pt unified compact titlebar (`.unifiedCompact`), integrated `TitlebarTabStripView`, and four monochrome trailing glyphs (`⇅` Transfers, `⚙️` Actions, `ⓘ` Inspector, `🔍` collapsible Search).
+- feat(browser): replace file list with native AppKit `NSOutlineView` 3-column tree browser (`OutlineFileTableView`: Name / Size / Date Modified) supporting lazy folder disclosure expansion, multi-row drag-and-drop, and keyboard navigation, paired with a 28pt compact pane header and toggleable Places bar (`PaneHeaderAndPlacesView`).
+- feat(launchpad): redesign `ServersLaunchpadView` into a high-density Transmit 5 Server Outline with inline Quick Connect, collapsible Bonjour Shared servers, non-secret Connection History, color tags, and a 28pt bottom action bar.
+- feat(core): add `BonjourServerDiscovery` (`_sftp-ssh._tcp`, `_ftp._tcp`, `_webdav._tcp` via `NWBrowser`) and secret-free `ConnectionHistoryStore` (`history.json` with symlink rejection and deduplication).
+- feat(transfers): add titlebar `TitlebarTransferButton` progress ring and `TransfersPopoverView` (`ActivityAndTranscriptView`) for quick active/recent task monitoring, pause/resume, cancel, and retry.
+- fix(resume): add `ResumeTransferStore.cleanupOrphanedZeroByteStagingFiles` to clean up orphaned 0-byte `.aethertransfer-resume-*.part` staging files without active resume records, and prevent SwiftUI view-update focus publishing races.
+- test(core): add `TransmitV4CoreTests` covering `ConnectionHistoryStore` persistence/deduplication/secret exclusion/symlink safety, `BonjourServerDiscovery` protocol mapping, and orphaned 0-byte staging cleanup.
+
 ## [0.3.0] - 2026-11-25
 
 - feat(protocols): add FTP Active/Passive toggle (`CURLOPT_FTPPORT`), global/per-profile `TransferMode` (Automatic/ASCII/Binary), Raw FTP/SFTP Command Console (`RemoteClient.sendRawCommand` / `at_perform_raw`) with control-character rejection and `TranscriptRedactor` output sanitization, and custom `connectTimeoutSeconds`.

@@ -97,9 +97,22 @@ enum PaneSide: Hashable, Sendable {
 
 @MainActor final class PaneAppearanceState: ObservableObject {
     private static let gridSizeKey = "com.aethernative.AetherTransfer.gridItemSize"
-    private static let permissionsColumnKey = "com.aethernative.AetherTransfer.showPermissionsColumn"
+    private static let permissionsColumnKey = "com.aethernative.AetherTransfer.v4.showPermissionsColumn"
+    private static let kindColumnKey = "com.aethernative.AetherTransfer.v4.showKindColumn"
+    private static let placesBarKey = "com.aethernative.AetherTransfer.v4.showPlacesBar"
+    private static let statusBarKey = "com.aethernative.AetherTransfer.v4.showStatusBar"
 
-    @Published var displayMode: BrowserDisplayMode = .list
+    @Published var leftDisplayMode: BrowserDisplayMode = .list
+    @Published var rightDisplayMode: BrowserDisplayMode = .list
+
+    var displayMode: BrowserDisplayMode {
+        get { leftDisplayMode }
+        set {
+            leftDisplayMode = newValue
+            rightDisplayMode = newValue
+        }
+    }
+
     @Published var gridItemSize: Double {
         didSet {
             let clamped = min(160, max(72, gridItemSize))
@@ -115,30 +128,82 @@ enum PaneSide: Hashable, Sendable {
             UserDefaults.standard.set(showPermissionsColumn, forKey: Self.permissionsColumnKey)
         }
     }
-
-    init() {
-        let storedSize = UserDefaults.standard.double(forKey: Self.gridSizeKey)
-        self.gridItemSize = (72...160).contains(storedSize) ? storedSize : 104
-        if UserDefaults.standard.object(forKey: Self.permissionsColumnKey) != nil {
-            self.showPermissionsColumn = UserDefaults.standard.bool(forKey: Self.permissionsColumnKey)
-        } else {
-            self.showPermissionsColumn = true
+    @Published var showKindColumn: Bool {
+        didSet {
+            UserDefaults.standard.set(showKindColumn, forKey: Self.kindColumnKey)
+        }
+    }
+    @Published var showPlacesBar: Bool {
+        didSet {
+            UserDefaults.standard.set(showPlacesBar, forKey: Self.placesBarKey)
+        }
+    }
+    @Published var showStatusBar: Bool {
+        didSet {
+            UserDefaults.standard.set(showStatusBar, forKey: Self.statusBarKey)
         }
     }
 
-    func syncFromWorkspaceViewMode(_ viewMode: FileViewMode) {
-        switch viewMode {
-        case .list:
-            if displayMode != .list { displayMode = .list }
-        case .columns:
-            if displayMode != .columns { displayMode = .columns }
-        case .icons:
-            if displayMode != .icons { displayMode = .icons }
+    init() {
+        let defaults = UserDefaults.standard
+        let storedSize = defaults.double(forKey: Self.gridSizeKey)
+        self.gridItemSize = (72...160).contains(storedSize) ? storedSize : 104
+        self.showPermissionsColumn = defaults.object(forKey: Self.permissionsColumnKey) as? Bool ?? false
+        self.showKindColumn = defaults.object(forKey: Self.kindColumnKey) as? Bool ?? false
+        self.showPlacesBar = defaults.object(forKey: Self.placesBarKey) as? Bool ?? true
+        self.showStatusBar = defaults.object(forKey: Self.statusBarKey) as? Bool ?? false
+    }
+
+    func displayMode(for side: PaneSide) -> BrowserDisplayMode {
+        side == .left ? leftDisplayMode : rightDisplayMode
+    }
+
+    func displayMode(for role: BrowserPaneRole, layout: PaneLayoutController) -> BrowserDisplayMode {
+        displayMode(for: paneSide(for: role, layout: layout))
+    }
+
+    func paneSide(for role: BrowserPaneRole, layout: PaneLayoutController) -> PaneSide {
+        switch role {
+        case .leftLocal:
+            return .left
+        case .primaryRemote:
+            return layout.leftPaneSource == .primaryRemote ? .left : .right
+        case .secondLocal, .secondRemote:
+            return .right
         }
+    }
+
+    func applyDisplayMode(_ mode: BrowserDisplayMode, for side: PaneSide, workspace: Workspace) {
+        switch side {
+        case .left:
+            if leftDisplayMode != mode { leftDisplayMode = mode }
+        case .right:
+            if rightDisplayMode != mode { rightDisplayMode = mode }
+        }
+        syncLegacyViewMode(mode, to: workspace)
+    }
+
+    func applyDisplayMode(_ mode: BrowserDisplayMode, for role: BrowserPaneRole, layout: PaneLayoutController, workspace: Workspace) {
+        applyDisplayMode(mode, for: paneSide(for: role, layout: layout), workspace: workspace)
+    }
+
+    func syncFromWorkspaceViewMode(_ viewMode: FileViewMode) {
+        let target: BrowserDisplayMode
+        switch viewMode {
+        case .list: target = .list
+        case .columns: target = .columns
+        case .icons: target = .icons
+        }
+        if leftDisplayMode != target { leftDisplayMode = target }
+        if rightDisplayMode != target { rightDisplayMode = target }
     }
 
     func applyDisplayMode(_ mode: BrowserDisplayMode, to workspace: Workspace) {
         displayMode = mode
+        syncLegacyViewMode(mode, to: workspace)
+    }
+
+    private func syncLegacyViewMode(_ mode: BrowserDisplayMode, to workspace: Workspace) {
         switch mode {
         case .list:
             if workspace.viewMode != .list { workspace.viewMode = .list }
@@ -966,7 +1031,36 @@ extension Workspace {
         }
     }
 
-    func createFolder(in role: BrowserPaneRole, layout: PaneLayoutController) {
+    func createFolder(in role: BrowserPaneRole, layout: PaneLayoutController, directoryOverride: String? = nil) {
+        if let directoryOverride, !directoryOverride.isEmpty {
+            guard let name = BrowserPromptHelper.askText(
+                title: L10n.tr("新建文件夹", "New Folder"),
+                initial: L10n.tr("新文件夹", "Untitled Folder")
+            ) else { return }
+            do {
+                try RemotePath.validateName(name)
+                if !role.isRemote {
+                    let url = URL(fileURLWithPath: directoryOverride).appendingPathComponent(name)
+                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                    refreshPane(role: role, layout: layout)
+                } else {
+                    guard let activeClient = client(for: role, layout: layout) else {
+                        error = L10n.tr("请先连接服务器。", "Connect to a server first.")
+                        return
+                    }
+                    let target = try RemotePath.join(directoryOverride, name)
+                    Task {
+                        do {
+                            try await activeClient.mkdir(target)
+                            refreshPane(role: role, layout: layout)
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+            return
+        }
         if role == .leftLocal || role == .primaryRemote {
             createFolder(remote: role == .primaryRemote)
             return
