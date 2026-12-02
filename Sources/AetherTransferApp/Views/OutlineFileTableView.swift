@@ -224,6 +224,10 @@ struct OutlineFileTableView: NSViewRepresentable {
             coordinator?.buildContextMenu(forClickedRow: row)
         }
 
+        let focusClick = NSClickGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleFocusClick(_:)))
+        focusClick.delaysPrimaryMouseButtonEvents = false
+        outlineView.addGestureRecognizer(focusClick)
+
         scrollView.documentView = outlineView
         coordinator.outlineView = outlineView
         coordinator.applyInitialState(from: self)
@@ -265,9 +269,12 @@ fileprivate final class AetherOutlineView: NSOutlineView {
     var onDeleteSelected: (() -> Void)?
     var onBuildMenu: ((Int) -> NSMenu?)?
 
-    override func mouseDown(with event: NSEvent) {
-        onFocusPane?()
-        super.mouseDown(with: event)
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            onFocusPane?()
+        }
+        return accepted
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -938,6 +945,10 @@ extension OutlineFileTableView {
 
         // MARK: - Actions & Keyboard Shortcuts
 
+        @objc func handleFocusClick(_ sender: Any?) {
+            parent.onFocusPane()
+        }
+
         @objc func handleDoubleClick(_ sender: Any?) {
             guard let outlineView else { return }
             let row = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
@@ -1480,6 +1491,7 @@ extension OutlineFileTableView {
         nonisolated func outlineViewSelectionDidChange(_ notification: Notification) {
             MainActor.assumeIsolated {
                 guard !isProgrammaticUpdate, let outlineView else { return }
+                parent.onFocusPane()
                 let nextIDs = currentSelectedIDs(in: outlineView)
                 if parent.selection != nextIDs {
                     parent.selection = nextIDs

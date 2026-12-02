@@ -846,7 +846,7 @@ struct ServersLaunchpadView: View {
                     .rotationEffect(.degrees(expanded ? 90 : 0))
                     .frame(width: 12)
 
-                Image(systemName: "clock.arrow.trianglepath")
+                Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 13))
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 18)
