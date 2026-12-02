@@ -700,7 +700,8 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                     let (stsProfile, stsCredentials, temp) = try await AWSSTSClient().assumeRoleProfileAndCredentials(
                         profile: profile,
                         credentials: credentials,
-                        mfaTokenCode: cleanToken.isEmpty ? nil : cleanToken
+                        mfaTokenCode: cleanToken.isEmpty ? nil : cleanToken,
+                        session: RemoteClient.urlSession()
                     )
                     self.rulesAndTranscriptStore.appendTranscript(
                         for: profile,

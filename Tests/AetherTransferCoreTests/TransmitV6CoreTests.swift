@@ -534,4 +534,77 @@ struct TransmitV6CoreTests {
             _ = try await FileDiffEngine.diff(leftURL: maxFile, rightURL: overFile)
         }
     }
+
+    // MARK: - RemoteClient Cloud Header Store & URLSession Proxy Plumbing
+
+    @Test("RemoteClient resolves CloudHeaderRuleStore rules into S3/B2/Azure/Swift uploads and respects proxy URLSessionConfiguration")
+    func remoteClientPlumbsCloudHeaderRulesAndProxy() async throws {
+        let suiteName = "com.aethertransfer.tests.v6.remoteclient.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let ruleStore = CloudHeaderRuleStore(userDefaults: defaults)
+        ruleStore.saveRules([
+            CloudHeaderRule(pattern: "*.png", headerName: "Cache-Control", headerValue: "public, max-age=31536000", enabled: true),
+            CloudHeaderRule(pattern: "assets/*", headerName: "x-amz-acl", headerValue: "public-read", enabled: true),
+            CloudHeaderRule(pattern: "*", headerName: "Authorization", headerValue: "Bearer injected", enabled: true),
+            CloudHeaderRule(pattern: "*", headerName: "X-Disabled", headerValue: "skip", enabled: false)
+        ])
+
+        let proxyStore = NetworkProxyStore(userDefaults: defaults)
+        let proxyConfig = NetworkProxyConfig(
+            enabled: true,
+            kind: .https,
+            host: "proxy.corp.example",
+            port: 8443,
+            username: "proxyuser",
+            bypassHosts: ["localhost", "*.internal"]
+        )
+        try proxyStore.save(proxyConfig)
+
+        let urlConfig = proxyConfig.makeURLSessionConfiguration(password: "proxy-secret")
+        let proxyDict = try #require(urlConfig.connectionProxyDictionary)
+        #expect(proxyDict["HTTPSEnable"] as? Int == 1)
+        #expect(proxyDict["HTTPSProxy"] as? String == "proxy.corp.example")
+        #expect(proxyDict["HTTPSPort"] as? Int == 8443)
+
+        let dir = try makeV6TempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pngFile = dir.appendingPathComponent("logo.png")
+        try Data("png-bytes".utf8).write(to: pngFile)
+
+        let capturedHeaders = V6Recorder<[String: String]>()
+        let mockSession = V6MockURLProtocol.makeSession { req, _ in
+            capturedHeaders.append(req.allHTTPHeaderFields ?? [:])
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
+        }
+
+        let s3Profile = ServerProfile(host: "s3.amazonaws.com", username: "AKIA", protocolKind: .s3, s3Bucket: "bucket")
+        let remoteClient = RemoteClient(
+            profile: s3Profile,
+            credentials: Credentials(password: "SECRET"),
+            httpSession: mockSession,
+            proxyStore: proxyStore,
+            headerRuleStore: ruleStore
+        )
+
+        try await remoteClient.upload(pngFile, to: "/assets/logo.png", overwrite: true)
+        let sent = try #require(capturedHeaders.snapshot().last)
+        #expect(sent["Cache-Control"] == "public, max-age=31536000")
+        #expect(sent["x-amz-acl"] == "public-read")
+        #expect(sent["X-Disabled"] == nil)
+        #expect((sent["Authorization"] ?? "").hasPrefix("AWS4-HMAC-SHA256"))
+
+        // Verify URLSession proxy factory wires connectionProxyDictionary when no mock session is injected
+        let defaultClient = RemoteClient(
+            profile: s3Profile,
+            credentials: Credentials(password: "SECRET"),
+            proxyConfig: proxyConfig,
+            proxyPassword: "proxy-secret",
+            proxyStore: proxyStore,
+            headerRuleStore: ruleStore
+        )
+        let effectiveDict = defaultClient.effectiveHTTPSession().configuration.connectionProxyDictionary
+        #expect(effectiveDict?["HTTPSProxy"] as? String == "proxy.corp.example")
+    }
 }

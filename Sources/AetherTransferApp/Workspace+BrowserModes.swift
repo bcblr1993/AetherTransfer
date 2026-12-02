@@ -232,12 +232,20 @@ enum QuickPreviewContent: @unchecked Sendable {
     case icon(NSImage, note: String?)
 }
 
+private final class FinderTagCacheBox: NSObject {
+    let tags: [FinderTagOption]
+    init(_ tags: [FinderTagOption]) {
+        self.tags = tags
+    }
+}
+
 final class BrowserMediaCache: @unchecked Sendable {
     static let shared = BrowserMediaCache()
 
     private let thumbnailCache = NSCache<NSString, NSImage>()
     private let textCache = NSCache<NSString, NSString>()
     private let permissionCache = NSCache<NSString, NSString>()
+    private let finderTagCache = NSCache<NSString, FinderTagCacheBox>()
 
     private static let imageExtensions: Set<String> = [
         "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "icns"
@@ -248,6 +256,7 @@ final class BrowserMediaCache: @unchecked Sendable {
         thumbnailCache.totalCostLimit = 64 * 1024 * 1024
         textCache.countLimit = 200
         permissionCache.countLimit = 1500
+        finderTagCache.countLimit = 2000
     }
 
     static func isImageExtension(_ ext: String) -> Bool {
@@ -312,6 +321,46 @@ final class BrowserMediaCache: @unchecked Sendable {
             cache.setObject(formatted as NSString, forKey: key)
             return formatted
         }.value
+    }
+
+    func cachedFinderTags(forLocalPath path: String) -> [FinderTagOption]? {
+        finderTagCache.object(forKey: path as NSString)?.tags
+    }
+
+    func invalidateFinderTags(forLocalPath path: String) {
+        finderTagCache.removeObject(forKey: path as NSString)
+    }
+
+    func finderTags(forLocalPath path: String) async -> [FinderTagOption] {
+        if let cached = finderTagCache.object(forKey: path as NSString) {
+            return cached.tags
+        }
+        let cache = finderTagCache
+        return await Task.detached(priority: .utility) {
+            let tags = Self.readFinderTagsSync(at: path)
+            cache.setObject(FinderTagCacheBox(tags), forKey: path as NSString)
+            return tags
+        }.value
+    }
+
+    nonisolated static func readRawFinderTagNames(at path: String) -> [String] {
+        let url = URL(fileURLWithPath: path)
+        guard let values = try? url.resourceValues(forKeys: [.tagNamesKey]) else {
+            return []
+        }
+        return values.tagNames ?? []
+    }
+
+    nonisolated static func readFinderTagsSync(at path: String) -> [FinderTagOption] {
+        let rawNames = readRawFinderTagNames(at: path)
+        var seen = Set<FinderTagOption>()
+        var result: [FinderTagOption] = []
+        for raw in rawNames {
+            if let option = FinderTagOption(tagName: raw), seen.insert(option).inserted {
+                result.append(option)
+            }
+        }
+        return result
     }
 
     func loadPreview(for entry: FileEntry, remote: Bool, client: RemoteClient?) async -> QuickPreviewContent {

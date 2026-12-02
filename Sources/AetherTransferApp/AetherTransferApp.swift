@@ -99,6 +99,17 @@ final class AetherAppDelegate: NSObject, NSApplicationDelegate {
                 .keyboardShortcut("e", modifiers: [.command])
                 .disabled(workspace.selectedEntry == nil || workspace.selectedEntry?.isDirectory == true)
 
+                Button(L10n.tr("对比文件…", "Compare…")) {
+                    workspace.compareSelectedItems()
+                }
+                .keyboardShortcut("=", modifiers: [.command, .option])
+                .disabled(!workspace.canCompareSelectedItems)
+
+                Button(L10n.tr("共享…", "Share…")) {
+                    workspace.shareSelectedItems()
+                }
+                .disabled(!workspace.canShareSelectedItems)
+
                 Divider()
 
                 Button(L10n.tr("复制所选项目", "Copy Selection")) {

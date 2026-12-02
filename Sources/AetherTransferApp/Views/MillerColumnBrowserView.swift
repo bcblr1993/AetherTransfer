@@ -256,6 +256,7 @@ struct ColumnBrowserView: View {
     let sortAscending: Bool
     @ObservedObject var workspace: Workspace
     @ObservedObject var layout: PaneLayoutController
+    @ObservedObject private var v6Store: TransmitV6UIStore
     @StateObject private var controller: MillerColumnController
     @State private var dropTargetColumnID: String?
     @State private var dropTargetRowID: String?
@@ -283,6 +284,7 @@ struct ColumnBrowserView: View {
         self.sortAscending = sortAscending
         self.workspace = workspace
         self.layout = layout
+        self._v6Store = ObservedObject(wrappedValue: workspace.v6UIStore)
         self._controller = StateObject(wrappedValue: MillerColumnController(initialPath: path))
     }
 
@@ -518,9 +520,11 @@ struct ColumnBrowserView: View {
 
                                 MillerColumnRow(
                                     entry: entry,
+                                    remote: remote,
                                     isSelected: isRowSelected,
                                     isActiveColumn: isActiveColumn,
-                                    isDropTargeted: isRowDropTarget
+                                    isDropTargeted: isRowDropTarget,
+                                    tagsRevision: v6Store.finderTagsRevision
                                 )
                                 .id(entry.id)
                                 .onTapGesture {
@@ -705,9 +709,12 @@ struct ColumnBrowserView: View {
 
 private struct MillerColumnRow: View {
     let entry: FileEntry
+    let remote: Bool
     let isSelected: Bool
     let isActiveColumn: Bool
     let isDropTargeted: Bool
+    let tagsRevision: Int
+    @State private var finderTags: [FinderTagOption] = []
 
     private var rowHighlightColor: Color {
         if isDropTargeted {
@@ -749,6 +756,17 @@ private struct MillerColumnRow: View {
 
             Spacer(minLength: 4)
 
+            if !finderTags.isEmpty {
+                HStack(spacing: -2) {
+                    ForEach(Array(finderTags.prefix(3))) { tag in
+                        Circle()
+                            .fill(tag.color)
+                            .frame(width: 7, height: 7)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 0.75))
+                    }
+                }
+            }
+
             if entry.isDirectory {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
@@ -770,6 +788,13 @@ private struct MillerColumnRow: View {
                 .strokeBorder(isDropTargeted ? Color.accentColor : Color.clear, lineWidth: 1.5)
         )
         .contentShape(Rectangle())
+        .task(id: "\(remote):miller-tags:\(entry.path):\(tagsRevision)") {
+            if remote {
+                finderTags = []
+            } else {
+                finderTags = await BrowserMediaCache.shared.finderTags(forLocalPath: entry.path)
+            }
+        }
     }
 }
 

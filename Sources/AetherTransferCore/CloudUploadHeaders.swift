@@ -246,6 +246,7 @@ private final class CloudHeaderDefaultsBox: @unchecked Sendable {
 /// Persists non-secret custom cloud upload header rules as JSON in `UserDefaults`.
 public final class CloudHeaderRuleStore: @unchecked Sendable {
     public static let defaultRulesKey = "com.aethernative.AetherTransfer.cloudUploadHeaderRules"
+    public static let shared = CloudHeaderRuleStore()
 
     private let lock = NSLock()
     private let defaultsBox: CloudHeaderDefaultsBox

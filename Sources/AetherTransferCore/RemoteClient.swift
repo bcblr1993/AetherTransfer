@@ -27,7 +27,10 @@ public struct RemoteClient: RemoteTransport, Sendable {
     private let proxyPassword: String?
     private let proxyStore: NetworkProxyStore
     private let proxyCredentialAccount: String
+    private let headerRuleStore: CloudHeaderRuleStore
+    private let cloudHeaderRules: [CloudHeaderRule]?
     private let httpSession: URLSession
+    private let hasCustomHTTPSession: Bool
 
     public init(
         profile: ServerProfile,
@@ -37,7 +40,9 @@ public struct RemoteClient: RemoteTransport, Sendable {
         proxyConfig: NetworkProxyConfig? = nil,
         proxyPassword: String? = nil,
         proxyStore: NetworkProxyStore = .shared,
-        proxyCredentialAccount: String = ProxyCredentialStore.defaultAccount
+        proxyCredentialAccount: String = ProxyCredentialStore.defaultAccount,
+        headerRuleStore: CloudHeaderRuleStore = .shared,
+        cloudHeaderRules: [CloudHeaderRule]? = nil
     ) {
         self.profile = profile
         self.credentials = credentials
@@ -47,7 +52,10 @@ public struct RemoteClient: RemoteTransport, Sendable {
         self.proxyPassword = proxyPassword
         self.proxyStore = proxyStore
         self.proxyCredentialAccount = proxyCredentialAccount
+        self.headerRuleStore = headerRuleStore
+        self.cloudHeaderRules = cloudHeaderRules
         self.httpSession = .shared
+        self.hasCustomHTTPSession = false
     }
 
     internal init(
@@ -59,7 +67,9 @@ public struct RemoteClient: RemoteTransport, Sendable {
         proxyConfig: NetworkProxyConfig? = nil,
         proxyPassword: String? = nil,
         proxyStore: NetworkProxyStore = .shared,
-        proxyCredentialAccount: String = ProxyCredentialStore.defaultAccount
+        proxyCredentialAccount: String = ProxyCredentialStore.defaultAccount,
+        headerRuleStore: CloudHeaderRuleStore = .shared,
+        cloudHeaderRules: [CloudHeaderRule]? = nil
     ) {
         self.profile = profile
         self.credentials = credentials
@@ -69,7 +79,10 @@ public struct RemoteClient: RemoteTransport, Sendable {
         self.proxyPassword = proxyPassword
         self.proxyStore = proxyStore
         self.proxyCredentialAccount = proxyCredentialAccount
+        self.headerRuleStore = headerRuleStore
+        self.cloudHeaderRules = cloudHeaderRules
         self.httpSession = httpSession
+        self.hasCustomHTTPSession = true
     }
 
     public static func fingerprint(_ key: String) -> String {
@@ -108,18 +121,44 @@ public struct RemoteClient: RemoteTransport, Sendable {
         return trimmed
     }
 
+    internal func effectiveHTTPSession() -> URLSession {
+        if hasCustomHTTPSession {
+            return httpSession
+        }
+        let resolved = resolvedProxySettings()
+        return ProxyURLSessionFactory.shared.session(for: resolved.config, password: resolved.password)
+    }
+
+    public static func urlSession(
+        proxyConfig: NetworkProxyConfig? = nil,
+        proxyPassword: String? = nil,
+        proxyStore: NetworkProxyStore = .shared,
+        proxyCredentialAccount: String = ProxyCredentialStore.defaultAccount
+    ) -> URLSession {
+        let config = proxyConfig ?? proxyStore.load()
+        guard config.isProxyActive else { return .shared }
+        let password = proxyPassword ?? ((try? ProxyCredentialStore.load(account: proxyCredentialAccount)) ?? "")
+        return ProxyURLSessionFactory.shared.session(for: config, password: password)
+    }
+
+    internal func resolvedCloudUploadHeaders(for remotePath: String) -> [String: String] {
+        let rules = cloudHeaderRules ?? headerRuleStore.loadRules()
+        return CloudHeaderSanitizer.resolveHeaders(rules: rules, for: remotePath).headers
+    }
+
     private func httpTransport() -> (any RemoteTransport)? {
+        let session = effectiveHTTPSession()
         switch profile.protocolKind {
         case .webdav, .webdavs:
-            return WebDAVClient(profile: profile, credentials: credentials, session: httpSession, speedLimitBytesPerSec: speedLimitBytesPerSec)
+            return WebDAVClient(profile: profile, credentials: credentials, session: session, speedLimitBytesPerSec: speedLimitBytesPerSec)
         case .s3:
-            return S3Client(profile: profile, credentials: credentials, session: httpSession, speedLimitBytesPerSec: speedLimitBytesPerSec)
+            return S3Client(profile: profile, credentials: credentials, session: session, speedLimitBytesPerSec: speedLimitBytesPerSec)
         case .b2:
-            return B2Client(profile: profile, credentials: credentials, session: httpSession, speedLimitBytesPerSec: speedLimitBytesPerSec)
+            return B2Client(profile: profile, credentials: credentials, session: session, speedLimitBytesPerSec: speedLimitBytesPerSec)
         case .azureBlob:
-            return AzureBlobClient(profile: profile, credentials: credentials, session: httpSession, speedLimitBytesPerSec: speedLimitBytesPerSec)
+            return AzureBlobClient(profile: profile, credentials: credentials, session: session, speedLimitBytesPerSec: speedLimitBytesPerSec)
         case .openstackSwift:
-            return SwiftStorageClient(profile: profile, credentials: credentials, session: httpSession, speedLimitBytesPerSec: speedLimitBytesPerSec)
+            return SwiftStorageClient(profile: profile, credentials: credentials, session: session, speedLimitBytesPerSec: speedLimitBytesPerSec)
         case .sftp, .ftp, .ftps, .ftpsExplicit:
             return nil
         }
@@ -415,14 +454,58 @@ public struct RemoteClient: RemoteTransport, Sendable {
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws {
         if let transport = httpTransport() {
-            try await transport.upload(
-                local,
-                to: remote,
-                overwrite: overwrite,
-                offset: offset,
-                stagingRemotePath: stagingRemotePath,
-                progress: progress
-            )
+            let customHeaders = resolvedCloudUploadHeaders(for: remote)
+            switch transport {
+            case let s3 as S3Client:
+                try await s3.upload(
+                    local,
+                    to: remote,
+                    overwrite: overwrite,
+                    offset: offset,
+                    stagingRemotePath: stagingRemotePath,
+                    customHeaders: customHeaders,
+                    progress: progress
+                )
+            case let b2 as B2Client:
+                try await b2.upload(
+                    local,
+                    to: remote,
+                    overwrite: overwrite,
+                    offset: offset,
+                    stagingRemotePath: stagingRemotePath,
+                    customHeaders: customHeaders,
+                    progress: progress
+                )
+            case let azure as AzureBlobClient:
+                try await azure.upload(
+                    local,
+                    to: remote,
+                    overwrite: overwrite,
+                    offset: offset,
+                    stagingRemotePath: stagingRemotePath,
+                    customHeaders: customHeaders,
+                    progress: progress
+                )
+            case let swift as SwiftStorageClient:
+                try await swift.upload(
+                    local,
+                    to: remote,
+                    overwrite: overwrite,
+                    offset: offset,
+                    stagingRemotePath: stagingRemotePath,
+                    customHeaders: customHeaders,
+                    progress: progress
+                )
+            default:
+                try await transport.upload(
+                    local,
+                    to: remote,
+                    overwrite: overwrite,
+                    offset: offset,
+                    stagingRemotePath: stagingRemotePath,
+                    progress: progress
+                )
+            }
             return
         }
 
@@ -485,7 +568,7 @@ public struct RemoteClient: RemoteTransport, Sendable {
             return try await S3Client(
                 profile: profile,
                 credentials: credentials,
-                session: httpSession,
+                session: effectiveHTTPSession(),
                 speedLimitBytesPerSec: speedLimitBytesPerSec
             ).listRecursive(remotePath)
         }
@@ -568,7 +651,7 @@ public struct RemoteClient: RemoteTransport, Sendable {
             return try await B2Client(
                 profile: profile,
                 credentials: credentials,
-                session: httpSession,
+                session: effectiveHTTPSession(),
                 speedLimitBytesPerSec: speedLimitBytesPerSec
             ).presignedURL(for: remotePath, expiresIn: seconds)
         }

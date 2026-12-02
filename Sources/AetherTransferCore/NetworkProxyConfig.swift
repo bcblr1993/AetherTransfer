@@ -209,6 +209,14 @@ public struct NetworkProxyConfig: Codable, Hashable, Sendable {
         return dictionary
     }
 
+    public func makeURLSessionConfiguration(password: String? = nil) -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        if let proxyDictionary = urlSessionProxyDictionary(password: password) {
+            configuration.connectionProxyDictionary = proxyDictionary
+        }
+        return configuration
+    }
+
     private static func sanitizeSingleLine(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.unicodeScalars.contains(where: { $0 == "\0" || $0 == "\r" || $0 == "\n" }) else {
@@ -332,5 +340,57 @@ public enum ProxyCredentialStore {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw TransferError.keychain(status)
         }
+    }
+}
+
+internal final class ProxyURLSessionFactory: @unchecked Sendable {
+    static let shared = ProxyURLSessionFactory()
+
+    private struct CacheKey: Equatable {
+        let kind: ProxyKind
+        let host: String
+        let port: Int
+        let username: String
+        let bypassHosts: [String]
+        let password: String
+    }
+
+    private let lock = NSLock()
+    private var cachedKey: CacheKey?
+    private var cachedSession: URLSession?
+
+    func session(for config: NetworkProxyConfig, password: String) -> URLSession {
+        guard config.isProxyActive else {
+            var stale: URLSession?
+            lock.withLock {
+                stale = cachedSession
+                cachedSession = nil
+                cachedKey = nil
+            }
+            stale?.finishTasksAndInvalidate()
+            return .shared
+        }
+
+        let key = CacheKey(
+            kind: config.kind,
+            host: config.trimmedHost,
+            port: config.effectivePort,
+            username: config.trimmedUsername,
+            bypassHosts: config.cleanedBypassHosts,
+            password: password
+        )
+        var stale: URLSession?
+        let active: URLSession = lock.withLock {
+            if cachedKey == key, let existing = cachedSession {
+                return existing
+            }
+            stale = cachedSession
+            let created = URLSession(configuration: config.makeURLSessionConfiguration(password: password))
+            cachedKey = key
+            cachedSession = created
+            return created
+        }
+        stale?.finishTasksAndInvalidate()
+        return active
     }
 }
