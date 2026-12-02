@@ -89,3 +89,12 @@
 - 门禁与验证（2026-12-02）：
   - `./scripts/test_core.sh`：XCTest 76 项执行（21 项夹具门禁跳过，0 失败）；Swift Testing 72 项（2 个 Suite）全部通过（0 失败）。
   - `./scripts/test_protocols.sh`：21 项真实本地回环集成测试全部通过（0 失败）。
+
+2026-12-02：完成 v0.5.0 Transmit 5 原生工作流深度补全与全量门禁验证：
+- 2×2 冲突策略矩阵与安全证书检查：新增 `ConflictPolicy.swift`（`FileConflictPolicy` 含 `Resume` 与 `Keep Both`、`FolderConflictPolicy` 含 `Merge`、`continueAfterError` 错误后继续策略）并在设置 → 传输呈现独立上传/下载矩阵；新增 `CertificateInspector` 与 `CertificateDetailsSheet`（「服务器 → 证书详细信息…」），在后台非阻塞获取 TLS 证书信任链与 SHA-256 指纹或展示 SFTP 已固定的 SSH 主机指纹。
+- DockSend、图标、标签页与文件动作：`ServerProfile` 向后兼容扩展自定义图标（`ServerIconPreset`）与 `useDockSend` 开关，`AetherAppDelegate` 支持把文件拖至 Dock 图标自动上传；`ServersLaunchpadView` 支持按名称/地址/协议/颜色排列、连接中状态与取消控制及「在新标签页中打开」；标题栏支持标签页命名样式（服务器/文件夹/两者）与右键「复制/关闭其他标签页」；文件面板新增「移动至…」、本地「在访达中显示 (`⌥⌘R`)」、「使用默认应用打开」、可切换 `24pt` `ActivityBarView`、分栏计数状态栏及独立 `Transfers` / `Transcript` 窗口。
+- 门禁与验证（2026-12-02，commit 前最新代码）：
+  - `./scripts/test_core.sh`：XCTest 76 项执行（21 项夹具门禁跳过，0 失败）；Swift Testing 76 项（3 个 Suite）全部通过（0 失败）。
+  - `./scripts/test_protocols.sh`：21 项真实本地回环集成测试全部通过（0 失败）。
+  - `swift build -c release -Xswiftc -warnings-as-errors`：0 错误、0 警告。
+  - 运行态检查：`1280×820` 主窗口正常上屏，统一日志中 SwiftUI runtime-issue / AutoLayout / 缺失符号 / TableView 手势告警均为 0，退出无残留进程。

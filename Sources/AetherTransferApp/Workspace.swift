@@ -126,6 +126,11 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     // Transmit Parity: SSH Key Manager, Encrypted Sync, Clipboard & External Editor
     @Published var showSSHKeyManager: Bool = false
     @Published var showEncryptedSyncSheet: Bool = false
+    @Published var showMoveSheet: Bool = false
+    @Published var moveSheetEntries: [FileEntry] = []
+    @Published var moveSheetRole: BrowserPaneRole = .leftLocal
+    @Published var moveSheetCurrentDirectory: String = "/"
+    @Published var showCertificateSheet: Bool = false
     @Published var clipboard: FileClipboardPayload?
     @Published var activeExternalEditSessions: [ExternalEditorSession] = []
     @Published var statusNotice: String?
@@ -139,6 +144,20 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     private let bonjourDiscovery = BonjourServerDiscovery()
     private var cancellables: Set<AnyCancellable> = []
     private var needsConnectionHistoryRecord = false
+
+    @Published var conflictMatrix: TransferConflictMatrix {
+        didSet {
+            if let data = try? JSONEncoder().encode(conflictMatrix) {
+                UserDefaults.standard.set(data, forKey: "com.aethernative.AetherTransfer.v5.conflictMatrix")
+            }
+        }
+    }
+
+    @Published var tabTitleStyle: TabTitleStyle {
+        didSet {
+            UserDefaults.standard.set(tabTitleStyle.rawValue, forKey: "com.aethernative.AetherTransfer.v5.tabTitleStyle")
+        }
+    }
 
     // Synchronized Browsing (Transmit Sync Navigation)
     @Published var isSyncBrowsingEnabled: Bool = false
@@ -331,7 +350,33 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         self.queue.setMaxConcurrentTransfers(initialConcurrency)
 
         let savedConflictRaw = UserDefaults.standard.string(forKey: "com.aethernative.AetherTransfer.defaultConflictPreference") ?? "ask"
-        self.defaultConflictPreference = DefaultConflictPreference(rawValue: savedConflictRaw) ?? .ask
+        let initialLegacyConflict = DefaultConflictPreference(rawValue: savedConflictRaw) ?? .ask
+        self.defaultConflictPreference = initialLegacyConflict
+
+        if let matrixData = UserDefaults.standard.data(forKey: "com.aethernative.AetherTransfer.v5.conflictMatrix"),
+           let decodedMatrix = try? JSONDecoder().decode(TransferConflictMatrix.self, from: matrixData) {
+            self.conflictMatrix = decodedMatrix
+        } else {
+            let filePolicy: FileConflictPolicy
+            let folderPolicy: FolderConflictPolicy
+            switch initialLegacyConflict {
+            case .ask: filePolicy = .ask; folderPolicy = .ask
+            case .overwrite: filePolicy = .replace; folderPolicy = .replace
+            case .merge: filePolicy = .replace; folderPolicy = .merge
+            case .keepBoth: filePolicy = .keepBoth; folderPolicy = .ask
+            case .skip: filePolicy = .skip; folderPolicy = .skip
+            }
+            self.conflictMatrix = TransferConflictMatrix(
+                uploadFile: filePolicy,
+                uploadFolder: folderPolicy,
+                downloadFile: filePolicy,
+                downloadFolder: folderPolicy,
+                continueAfterError: true
+            )
+        }
+
+        let savedTabStyleRaw = UserDefaults.standard.string(forKey: "com.aethernative.AetherTransfer.v5.tabTitleStyle") ?? TabTitleStyle.server.rawValue
+        self.tabTitleStyle = TabTitleStyle(rawValue: savedTabStyleRaw) ?? .server
 
         let autoCheckDefault = UserDefaults.standard.object(forKey: "com.aethernative.AetherTransfer.autoCheckUpdates") as? Bool ?? true
         self.autoCheckForUpdates = autoCheckDefault
@@ -709,6 +754,18 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         refreshRemote()
     }
 
+    func cancelConnecting() {
+        browseTask?.cancel()
+        remoteGeneration = UUID()
+        connecting = false
+        loadingRemote = false
+        needsConnectionHistoryRecord = false
+        if remoteFiles.isEmpty {
+            connectedProfile = nil
+            tabManager.clearActiveConnection(fallbackTitle: L10n.tr("本地工作区", "Local Workspace"))
+        }
+    }
+
     func disconnect(confirmActiveTransfers: Bool = true) {
         if confirmActiveTransfers, !confirmActiveTransfersResolution(actionLabel: L10n.tr("断开连接", "Disconnect")) {
             return
@@ -740,12 +797,14 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     func navigateLocal(to path: String) {
         localHistory.navigateTo(path)
         localPath = localHistory.currentPath
+        tabManager.updateActiveTab(localPath: localPath)
         refreshLocal()
 
         if isSyncBrowsingEnabled, connectedProfile != nil,
            let targetRemote = syncNavManager.remotePathForLocalNavigation(to: path) {
             remoteHistory.navigateTo(targetRemote)
             remotePath = remoteHistory.currentPath
+            tabManager.updateActiveTab(remotePath: remotePath)
             refreshRemote()
         }
     }
@@ -753,12 +812,14 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     func navigateRemote(to path: String) {
         remoteHistory.navigateTo(path)
         remotePath = remoteHistory.currentPath
+        tabManager.updateActiveTab(remotePath: remotePath)
         refreshRemote()
 
         if isSyncBrowsingEnabled,
            let targetLocal = syncNavManager.localPathForRemoteNavigation(to: path) {
             localHistory.navigateTo(targetLocal)
             localPath = localHistory.currentPath
+            tabManager.updateActiveTab(localPath: localPath)
             refreshLocal()
         }
     }
@@ -936,7 +997,9 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
 
     private func uploadSingleFile(_ entry: FileEntry, to targetDir: String, existing: [String], client: RemoteClient) -> String? {
         do {
-            guard let (targetName, overwrite) = resolveConflict(entry.name, existing: existing) else { return nil }
+            guard let decision = resolveTransferConflict(entry.name, isDirectory: false, direction: .upload, existing: existing) else { return nil }
+            let targetName = decision.targetName
+            let overwrite = decision.overwrite
             let finalTarget = try RemotePath.join(targetDir, targetName)
             let remoteURL = FileClipboard.preferredUploadURLString(
                 forRemotePath: finalTarget,
@@ -967,7 +1030,9 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
 
     private func uploadDirectory(_ entry: FileEntry, to targetDir: String, existing: [String], client: RemoteClient, bypassingRules: Bool = false) -> String? {
         let rootURL = URL(fileURLWithPath: entry.path)
-        guard let (folderName, finalOverwrite) = resolveConflict(entry.name, existing: existing) else { return nil }
+        guard let decision = resolveTransferConflict(entry.name, isDirectory: true, direction: .upload, existing: existing) else { return nil }
+        let folderName = decision.targetName
+        let finalOverwrite = decision.overwrite
         let baseRemoteFolder = RemotePath.normalize(targetDir + "/" + folderName)
         let includeHidden = showHidden
         let activeSkipRules = rulesAndTranscriptStore.skipRules
@@ -1057,7 +1122,9 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     }
 
     private func downloadSingleFile(_ entry: FileEntry, to localDir: URL, existing: [String], client: RemoteClient) -> String? {
-        guard let (targetName, overwrite) = resolveConflict(entry.name, existing: existing) else { return nil }
+        guard let decision = resolveTransferConflict(entry.name, isDirectory: false, direction: .download, existing: existing) else { return nil }
+        let targetName = decision.targetName
+        let overwrite = decision.overwrite
         let destination = localDir.appendingPathComponent(targetName)
         queue.enqueue(name: targetName, direction: .download) { [weak self] progress in
             let activeClient = await MainActor.run { self?.client ?? client }
@@ -1075,7 +1142,9 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     }
 
     private func downloadDirectory(_ entry: FileEntry, to localParent: URL, existing: [String], client: RemoteClient, bypassingRules: Bool = false) -> String? {
-        guard let (folderName, finalOverwrite) = resolveConflict(entry.name, existing: existing) else { return nil }
+        guard let decision = resolveTransferConflict(entry.name, isDirectory: true, direction: .download, existing: existing) else { return nil }
+        let folderName = decision.targetName
+        let finalOverwrite = decision.overwrite
         let finalBaseLocalDir = localParent.appendingPathComponent(folderName)
         let remoteBase = entry.path
         let activeSkipRules = rulesAndTranscriptStore.skipRules
@@ -1130,6 +1199,57 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         case .skip: return nil
         case .overwrite, .merge: return (name, true)
         case .keepBoth: return (RemotePath.uniqueName(for: name, existingNames: existing), false)
+        }
+    }
+
+    private func resolveTransferConflict(
+        _ name: String,
+        isDirectory: Bool,
+        direction: TransferDirection,
+        existing: [String]
+    ) -> (targetName: String, overwrite: Bool, resume: Bool)? {
+        guard existing.contains(name) else { return (name, false, false) }
+
+        if isDirectory {
+            switch TransferConflictMatrix.resolveFolderConflict(
+                name: name,
+                existingNames: existing,
+                policy: conflictMatrix.folderPolicy(for: direction)
+            ) {
+            case .skip: return nil
+            case .replace, .merge: return (name, true, false)
+            case .ask:
+                return resolveConflict(name, existing: existing).map { ($0.0, $0.1, false) }
+            }
+        }
+
+        switch TransferConflictMatrix.resolveFileConflict(
+            name: name,
+            existingNames: existing,
+            policy: conflictMatrix.filePolicy(for: direction)
+        ) {
+        case .skip:
+            return nil
+        case .replace(let targetName):
+            return (targetName, true, false)
+        case .resume(let targetName):
+            return (targetName, true, true)
+        case .keepBoth(let targetName):
+            return (targetName, false, false)
+        case .ask:
+            let alert = NSAlert()
+            alert.messageText = L10n.tr("目标 \(name) 已存在", "Target \"\(name)\" already exists")
+            alert.informativeText = L10n.tr("请选择如何处理此冲突：", "Choose how to resolve this conflict:")
+            alert.addButton(withTitle: FileConflictPolicy.replace.localizedTitle)
+            alert.addButton(withTitle: FileConflictPolicy.resume.localizedTitle)
+            alert.addButton(withTitle: FileConflictPolicy.keepBoth.localizedTitle)
+            alert.addButton(withTitle: FileConflictPolicy.skip.localizedTitle)
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: return (name, true, false)
+            case .alertSecondButtonReturn: return (name, true, true)
+            case .alertThirdButtonReturn: return (RemotePath.uniqueName(for: name, existingNames: existing), false, false)
+            default: return nil
+            }
         }
     }
 
@@ -1258,6 +1378,64 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         saveActiveTabSnapshot()
     }
 
+    func duplicateTab(_ id: UUID) {
+        saveActiveTabSnapshot()
+        let sourceSnapshot = tabSnapshots[id]
+        guard let newId = tabManager.duplicateTab(id: id) else { return }
+        if let sourceSnapshot {
+            tabSnapshots[newId] = sourceSnapshot
+        }
+        if let snapshot = tabSnapshots[newId] {
+            localPath = snapshot.localPath
+            remotePath = snapshot.remotePath
+            connectedProfile = snapshot.connectedProfile
+            credentials = snapshot.credentials
+            selectedServer = snapshot.connectedProfile?.id
+            localFiles = snapshot.localFiles
+            remoteFiles = snapshot.remoteFiles
+            localHistory = snapshot.localHistory
+            remoteHistory = snapshot.remoteHistory
+            localSelection = []
+            remoteSelection = []
+        }
+    }
+
+    func closeOtherTabs(keeping id: UUID) {
+        if id != tabManager.activeTabId {
+            selectTab(id)
+        }
+        saveActiveTabSnapshot()
+        tabSnapshots = tabSnapshots.filter { $0.key == id }
+        tabManager.closeOtherTabs(keeping: id)
+    }
+
+    func connectSavedInNewTab(_ profile: ServerProfile) {
+        saveActiveTabSnapshot()
+        let label = profile.name.isEmpty ? profile.host : profile.name
+        let newId = tabManager.createTab(
+            title: label,
+            localPath: localPath,
+            remotePath: RemotePath.normalize(profile.initialPath),
+            connectedProfileId: profile.id,
+            connectedProfileName: label
+        )
+        connectedProfile = nil
+        remoteFiles = []
+        remoteSelection = []
+        layout.rightPaneSource = .primaryRemote
+        tabSnapshots[newId] = TabStateSnapshot(
+            localPath: localPath,
+            remotePath: RemotePath.normalize(profile.initialPath),
+            connectedProfile: nil,
+            credentials: Credentials(),
+            localFiles: localFiles,
+            remoteFiles: [],
+            localHistory: localHistory,
+            remoteHistory: NavigationHistory(initialPath: profile.initialPath)
+        )
+        connectSavedApplyingFolderLink(profile)
+    }
+
     func selectTab(_ id: UUID) {
         guard id != tabManager.activeTabId else { return }
         saveActiveTabSnapshot()
@@ -1370,6 +1548,9 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             knownTransferStates[item.id] = item.state
             if prev != .completed && item.state == .completed {
                 postTransferCompleteNotification(for: item)
+            } else if prev != .failed && item.state == .failed && !conflictMatrix.continueAfterError && !queue.isPaused {
+                queue.pause()
+                flashNotice(L10n.tr("遇到错误已暂停传输队列", "Queue paused due to transfer error"))
             }
         }
     }
@@ -2192,6 +2373,161 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             }
         }
         persist()
+    }
+
+    // MARK: - Transmit 5 Actions: Move, Finder Reveal, Open With Default App, DockSend
+
+    func requestMoveSelection() {
+        let role = focusedPaneRole
+        let entries: [FileEntry]
+        let currentDir: String
+        switch role {
+        case .leftLocal:
+            entries = localFiles.filter { localSelection.contains($0.id) }
+            currentDir = localPath
+        case .primaryRemote:
+            entries = remoteFiles.filter { remoteSelection.contains($0.id) }
+            currentDir = remotePath
+        case .secondLocal:
+            entries = layout.secondLocalFiles.filter { layout.secondLocalSelection.contains($0.id) }
+            currentDir = layout.secondLocalPath
+        case .secondRemote:
+            entries = layout.secondRemoteFiles.filter { layout.secondRemoteSelection.contains($0.id) }
+            currentDir = layout.secondRemotePath
+        }
+        guard !entries.isEmpty else { return }
+        requestMove(entries, in: role, currentDirectory: currentDir)
+    }
+
+    func requestMove(_ entries: [FileEntry], in role: BrowserPaneRole, currentDirectory: String) {
+        guard !entries.isEmpty else { return }
+        moveSheetEntries = entries
+        moveSheetRole = role
+        moveSheetCurrentDirectory = currentDirectory
+        showMoveSheet = true
+    }
+
+    func moveEntries(_ entries: [FileEntry], toDirectory destination: String, in role: BrowserPaneRole, layout: PaneLayoutController) {
+        guard !entries.isEmpty else { return }
+        let trimmed = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if !role.isRemote {
+            let destURL = URL(fileURLWithPath: trimmed).standardizedFileURL
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let failure: String? = await Task.detached {
+                    var isDir: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: destURL.path, isDirectory: &isDir), isDir.boolValue else {
+                        return L10n.tr("目标文件夹不存在：\(destURL.path)", "Destination folder does not exist: \(destURL.path)")
+                    }
+                    for entry in entries {
+                        let sourceURL = URL(fileURLWithPath: entry.path).standardizedFileURL
+                        let targetURL = destURL.appendingPathComponent(entry.name)
+                        if sourceURL == targetURL { continue }
+                        if FileManager.default.fileExists(atPath: targetURL.path) {
+                            return L10n.tr("目标位置已存在同名项目：\(entry.name)", "Item already exists at destination: \(entry.name)")
+                        }
+                        do {
+                            try FileManager.default.moveItem(at: sourceURL, to: targetURL)
+                        } catch {
+                            return error.localizedDescription
+                        }
+                    }
+                    return nil
+                }.value
+
+                if let failure {
+                    self.error = failure
+                } else {
+                    self.flashNotice(L10n.tr("已移动 \(entries.count) 项", "Moved \(entries.count) item(s)"))
+                    self.refreshPane(role: role, layout: layout)
+                }
+            }
+        } else {
+            let activeClient: RemoteClient?
+            switch role {
+            case .primaryRemote:
+                activeClient = self.client
+            case .secondRemote:
+                activeClient = layout.secondRemoteClient(speedLimit: speedLimit)
+            default:
+                activeClient = nil
+            }
+            guard let client = activeClient else {
+                self.error = L10n.tr("请先连接服务器。", "Connect to a server first.")
+                return
+            }
+            let normalizedDest = RemotePath.normalize(trimmed)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let existingNames = try await Set(client.list(normalizedDest).map(\.name))
+                    for entry in entries {
+                        let targetPath = try RemotePath.join(normalizedDest, entry.name)
+                        if RemotePath.normalize(entry.path) == targetPath { continue }
+                        if existingNames.contains(entry.name) {
+                            throw TransferError.conflict(entry.name)
+                        }
+                        try await client.rename(entry.path, to: targetPath)
+                    }
+                    self.flashNotice(L10n.tr("已移动 \(entries.count) 项至 \(normalizedDest)", "Moved \(entries.count) item(s) to \(normalizedDest)"))
+                    self.refreshPane(role: role, layout: layout)
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func revealSelectedInFinder() {
+        let role = focusedPaneRole
+        guard !role.isRemote else { return }
+        let entries: [FileEntry] = role == .secondLocal
+            ? layout.secondLocalFiles.filter { layout.secondLocalSelection.contains($0.id) }
+            : localFiles.filter { localSelection.contains($0.id) }
+        revealInFinder(entries)
+    }
+
+    func revealInFinder(_ entries: [FileEntry]) {
+        let urls = entries.map { URL(fileURLWithPath: $0.path) }
+        if !urls.isEmpty {
+            NSWorkspace.shared.activateFileViewerSelecting(urls)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: localPath)])
+        }
+    }
+
+    func openSelectedWithDefaultApp() {
+        let role = focusedPaneRole
+        guard !role.isRemote else { return }
+        let entries: [FileEntry] = role == .secondLocal
+            ? layout.secondLocalFiles.filter { layout.secondLocalSelection.contains($0.id) }
+            : localFiles.filter { localSelection.contains($0.id) }
+        openWithDefaultApp(entries)
+    }
+
+    func openWithDefaultApp(_ entries: [FileEntry]) {
+        for entry in entries {
+            NSWorkspace.shared.open(URL(fileURLWithPath: entry.path))
+        }
+    }
+
+    func handleDockSendURLs(_ urls: [URL]) {
+        let cleanURLs = urls.filter { $0.isFileURL }
+        guard !cleanURLs.isEmpty else { return }
+        let dockTargets = profiles.filter(\.useDockSend)
+        if !dockTargets.isEmpty {
+            for target in dockTargets {
+                uploadDroppedURLs(cleanURLs, to: target)
+            }
+            let names = dockTargets.map { $0.name.isEmpty ? $0.host : $0.name }.joined(separator: ", ")
+            flashNotice(L10n.tr("DockSend 已加入 \(cleanURLs.count) 项至：\(names)", "DockSend queued \(cleanURLs.count) item(s) to \(names)"))
+        } else if let current = connectedProfile {
+            uploadDroppedURLs(cleanURLs, to: current, remotePath: remotePath)
+        } else {
+            flashNotice(L10n.tr("未找到启用 DockSend 的书签，请在书签设置中开启 DockSend。", "No DockSend bookmark enabled. Enable DockSend in a bookmark first."))
+        }
     }
 
     private func askName(title: String, initial: String) -> String? {

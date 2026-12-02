@@ -1116,6 +1116,12 @@ private struct GeneralSettingsTab: View {
                         Text(action.localizedTitle).tag(action)
                     }
                 }
+
+                Picker(L10n.tr("标签页标题显示", "Tab Title Display"), selection: $workspace.tabTitleStyle) {
+                    ForEach(TabTitleStyle.allCases) { style in
+                        Text(style.localizedTitle).tag(style)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -1160,12 +1166,35 @@ private struct TransfersSettingsTab: View {
                 }
             }
 
-            Section(L10n.tr("冲突与文件属性", "Conflicts & Attributes")) {
-                Picker(L10n.tr("遇到同名文件冲突时", "When File Conflict Occurs"), selection: $workspace.defaultConflictPreference) {
-                    ForEach(DefaultConflictPreference.allCases) { pref in
-                        Text(pref.localizedTitle).tag(pref)
+            Section(L10n.tr("传输冲突行为", "Conflict Behavior")) {
+                Picker(L10n.tr("下载已存在文件时", "Downloading Existing File"), selection: $workspace.conflictMatrix.downloadFile) {
+                    ForEach(FileConflictPolicy.allCases) { policy in
+                        Text(policy.localizedTitle).tag(policy)
                     }
                 }
+
+                Picker(L10n.tr("下载已存在文件夹时", "Downloading Existing Folder"), selection: $workspace.conflictMatrix.downloadFolder) {
+                    ForEach(FolderConflictPolicy.allCases) { policy in
+                        Text(policy.localizedTitle).tag(policy)
+                    }
+                }
+
+                Picker(L10n.tr("上传已存在文件时", "Uploading Existing File"), selection: $workspace.conflictMatrix.uploadFile) {
+                    ForEach(FileConflictPolicy.allCases) { policy in
+                        Text(policy.localizedTitle).tag(policy)
+                    }
+                }
+
+                Picker(L10n.tr("上传已存在文件夹时", "Uploading Existing Folder"), selection: $workspace.conflictMatrix.uploadFolder) {
+                    ForEach(FolderConflictPolicy.allCases) { policy in
+                        Text(policy.localizedTitle).tag(policy)
+                    }
+                }
+
+                Toggle(
+                    L10n.tr("遇到传输错误后继续其余任务", "Continue queue after transfer error"),
+                    isOn: $workspace.conflictMatrix.continueAfterError
+                )
 
                 Toggle(L10n.tr("保留远程与本地文件修改时间", "Preserve modification dates"), isOn: $store.preserveModificationDates)
 

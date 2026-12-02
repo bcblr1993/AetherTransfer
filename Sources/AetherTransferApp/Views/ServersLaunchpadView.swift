@@ -273,6 +273,48 @@ private enum LaunchpadSelection: Hashable {
     case history(UUID)
 }
 
+private enum ServerSortOrder: String, CaseIterable, Identifiable {
+    case name
+    case address
+    case protocolKind
+    case colorTag
+
+    var id: String { rawValue }
+
+    var localizedTitle: String {
+        switch self {
+        case .name: return L10n.tr("按名称", "Name")
+        case .address: return L10n.tr("按地址", "Address")
+        case .protocolKind: return L10n.tr("按协议", "Protocol")
+        case .colorTag: return L10n.tr("按标签颜色", "Color Tag")
+        }
+    }
+}
+
+private struct LaunchpadServerGlyph: View {
+    let iconName: String
+    let colorTag: String
+    var size: CGFloat = 16
+    var isSelected: Bool = false
+
+    private var tagColor: Color? {
+        ServerColorTag(tagString: colorTag).color
+    }
+
+    var body: some View {
+        let trimmed = iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            ServerRackIcon(colorTag: colorTag, size: size, isSelected: isSelected)
+        } else {
+            Image(systemName: trimmed)
+                .font(.system(size: size * 0.85, weight: .semibold))
+                .foregroundStyle(isSelected ? Color.white : (tagColor ?? Color.accentColor))
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 struct ServersLaunchpadView: View {
     var workspace: Workspace?
     @Binding var showConnect: Bool
@@ -285,6 +327,7 @@ struct ServersLaunchpadView: View {
 
     @State private var activeTab: LaunchpadSegment = .favorites
     @State private var viewMode: LaunchpadViewMode = .list
+    @State private var sortOrder: ServerSortOrder = .name
     @State private var searchText = ""
     @State private var showInlineSearch = false
     @State private var fallbackProfiles: [ServerProfile] = []
@@ -343,8 +386,29 @@ struct ServersLaunchpadView: View {
 
     private var filteredProfiles: [ServerProfile] {
         let query = effectiveSearchQuery
-        guard !query.isEmpty else { return allProfiles }
-        return allProfiles.filter { LaunchpadInspectorHelpers.matchesSearch($0, query: query) }
+        let matching = query.isEmpty
+            ? allProfiles
+            : allProfiles.filter { LaunchpadInspectorHelpers.matchesSearch($0, query: query) }
+        return sortProfiles(matching)
+    }
+
+    private func sortProfiles(_ list: [ServerProfile]) -> [ServerProfile] {
+        list.sorted { lhs, rhs in
+            switch sortOrder {
+            case .name:
+                let c = displayName(for: lhs).localizedStandardCompare(displayName(for: rhs))
+                return c != .orderedSame ? (c == .orderedAscending) : (lhs.id.uuidString < rhs.id.uuidString)
+            case .address:
+                let c = hostSummary(for: lhs).localizedStandardCompare(hostSummary(for: rhs))
+                return c != .orderedSame ? (c == .orderedAscending) : (displayName(for: lhs) < displayName(for: rhs))
+            case .protocolKind:
+                let c = lhs.protocolKind.title.localizedStandardCompare(rhs.protocolKind.title)
+                return c != .orderedSame ? (c == .orderedAscending) : (displayName(for: lhs) < displayName(for: rhs))
+            case .colorTag:
+                let c = lhs.colorTag.localizedStandardCompare(rhs.colorTag)
+                return c != .orderedSame ? (c == .orderedDescending) : (displayName(for: lhs) < displayName(for: rhs))
+            }
+        }
     }
 
     private var filteredSharedServers: [LaunchpadSharedServerItem] {
@@ -412,6 +476,32 @@ struct ServersLaunchpadView: View {
         }
         .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .textBackgroundColor))
+        .overlay {
+            if let workspace, workspace.connecting {
+                ZStack {
+                    Color(nsColor: .textBackgroundColor).opacity(0.88)
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        if let active = workspace.connectedProfile {
+                            Text(L10n.tr(
+                                "正在连接到「\(active.name.isEmpty ? active.host : active.name)」…",
+                                "Connecting to \"\(active.name.isEmpty ? active.host : active.name)\"…"
+                            ))
+                            .font(.system(size: 13, weight: .medium))
+                        } else {
+                            Text(L10n.tr("正在连接服务器…", "Connecting…"))
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        Button(L10n.tr("取消连接", "Cancel")) {
+                            workspace.cancelConnecting()
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(20)
+                }
+            }
+        }
         .background {
             Button("") {
                 guard activeTab == .favorites else { return }
@@ -1065,6 +1155,12 @@ struct ServersLaunchpadView: View {
             selectBookmark(profile)
             connectBookmark(profile)
         }
+        if let workspace {
+            Button(L10n.tr("在新标签页中打开", "Open in New Tab")) {
+                selectBookmark(profile)
+                workspace.connectSavedInNewTab(profile)
+            }
+        }
         Button(L10n.tr("编辑…", "Edit…")) {
             editBookmark(profile)
         }
@@ -1150,7 +1246,22 @@ struct ServersLaunchpadView: View {
             Spacer()
 
             Menu {
+                Menu(L10n.tr("排列方式", "Arrange By")) {
+                    ForEach(ServerSortOrder.allCases) { order in
+                        Button {
+                            sortOrder = order
+                        } label: {
+                            HStack {
+                                Text(order.localizedTitle)
+                                if sortOrder == order {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                }
                 if let workspace {
+                    Divider()
                     Button(L10n.tr("导入服务器书签…", "Import Server Bookmarks…")) {
                         workspace.v3UIStore.showImportServersSheet = true
                     }
@@ -1486,7 +1597,7 @@ private struct LaunchpadOutlineServerRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ServerRackIcon(colorTag: profile.colorTag, size: 16, isSelected: isSelected)
+            LaunchpadServerGlyph(iconName: profile.iconName, colorTag: profile.colorTag, size: 16, isSelected: isSelected)
 
             Text(displayName)
                 .font(.system(size: 12.5))
@@ -1537,7 +1648,7 @@ private struct LaunchpadGridServerItem: View {
                     .fill(isSelected ? Color.primary.opacity(0.1) : Color.clear)
                     .frame(width: 60, height: 56)
 
-                ServerRackIcon(colorTag: profile.colorTag, size: 42, isSelected: isSelected)
+                LaunchpadServerGlyph(iconName: profile.iconName, colorTag: profile.colorTag, size: 42, isSelected: isSelected)
             }
 
             Text(displayName)
@@ -2047,6 +2158,23 @@ struct ConnectionView: View {
                             .tag(tag)
                         }
                     }
+
+                    Picker(
+                        L10n.tr("服务器图标", "Bookmark Icon"),
+                        selection: Binding(
+                            get: { ServerIconPreset(rawValue: profile.iconName) ?? .defaultRack },
+                            set: { profile.iconName = $0.rawValue }
+                        )
+                    ) {
+                        ForEach(ServerIconPreset.allCases) { preset in
+                            Label(preset.localizedTitle, systemImage: preset.symbolName).tag(preset)
+                        }
+                    }
+
+                    Toggle(
+                        L10n.tr("启用 DockSend（将文件拖至程序坞图标自动上传）", "Use DockSend (Upload files dropped on Dock icon)"),
+                        isOn: $profile.useDockSend
+                    )
 
                     Toggle(
                         L10n.tr("下载时保留服务器文件修改日期", "Preserve Modification Dates"),

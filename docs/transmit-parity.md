@@ -2,6 +2,18 @@
 
 依据：本机 Transmit 协议菜单与 Panic 官方功能/协议文档（2026-10-07）。目标是等价的文件传输工作流，使用自己的品牌、代码与原生 macOS 26 Liquid Glass 设计。
 
+## 已完成对齐（v0.5.0 原生工作流深度补全）
+
+- **2×2 上传/下载冲突矩阵与出错策略（`ConflictPolicy.swift`）**：
+  - 支持在设置 → 传输中分别为「下载文件 / 下载文件夹 / 上传文件 / 上传文件夹」配置默认策略（询问、替换、Resume 断点续传、跳过、保留两者、Merge 合并），并提供「遇到传输错误后继续其余任务」开关。
+- **TLS 证书链与 SSH 主机指纹检查器（`CertificateInspector.swift` / `CertificateDetailsSheet`）**：
+  - 新增「服务器 → 证书详细信息…」菜单及顶部操作菜单入口，通过后台非阻塞 `NWConnection` TLS 握手读取证书主体、签发者、序列号、有效期与 SHA-256 指纹，或展示 SFTP 已固定的 SSH 主机公钥指纹。
+- **DockSend、自定义图标、排序与标签页增强**：
+  - `ServerProfile` 新增自定义 SF Symbol 图标（`ServerIconPreset`）与 `useDockSend` 开关，`AetherAppDelegate` 支持把文件拖至 Dock 图标一键加入上传队列。
+  - `ServersLaunchpadView` 新增 `Arrange By` 排序（名称/地址/协议/颜色标签）、右键「在新标签页中打开」与内联连接中取消控制；标题栏标签页新增「服务器 / 文件夹 / 服务器 & 文件夹」命名样式、右键复制标签页与关闭其他标签页。
+- **文件移动、访达定位、`24pt` 活动栏与独立窗口（`TransmitV5SheetsView.swift`）**：
+  - 新增 `MoveItemsSheet`（文件菜单及右键「移动至…」）、本地「在访达中显示 (`⌥⌘R`)」与「使用默认应用打开」、可切换的 `24pt` `ActivityBarView`、分栏式数量与选中字节数状态栏，以及可独立分离的 `Transfers` 与 `Transcript` 窗口。
+
 ## 已完成对齐（v0.4.0 界面重塑与原生架构对齐）
 
 - **零侧边栏双栏工作区与 38pt 统一紧凑标题栏（`TitlebarChromeView`）**：
@@ -79,7 +91,8 @@
 3. 全协议引擎（WebDAV/S3/R2/B2/Azure/Swift/Explicit FTPS）、Miller 分栏/画廊/聚焦模式、Servers Launchpad、三标签检查器、规则引擎、脱敏日志、Droplets 与 `.aethersync`。（已完成 `v0.2.0`）
 4. 深度工作流对齐：FTP Active/Passive & ASCII/Binary、Raw FTP/SFTP 控制台、S3 预设 / `ListBuckets` / AWS STS `AssumeRole` + MFA、跨客户端书签导入、防 Zip-Slip 解压、编辑器查找替换与多编码、高级同步（时差补偿/干跑/CSV）、Files 偏好设置、View Options、断连守护与菜单快捷键。（已完成 `v0.3.0`）
 5. Transmit 5 界面重塑与原生架构对齐：零侧边栏 38pt 统一标题栏标签页与四枚单色工具按钮、原生 `NSOutlineView` 三列树形文件浏览器、28pt 窗格头栏与 Places 栏、高密度 Server Outline（Bonjour + 连接历史）、`⇅` Transfers 弹出面板与 0 字节暂存清理。（已完成 `v0.4.0`）
-6. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
+6. Transmit 5 原生工作流深度补全：2×2 上传/下载冲突矩阵（含 Resume/Merge）、`CertificateInspector` TLS/SSH 指纹检查、DockSend 与自定义图标、标签页复制/命名样式、`Move To…`/访达显示、`24pt` 活动栏与独立传输/日志窗口。（已完成 `v0.5.0`）
+7. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
 
 参考：
 - https://help.panic.com/transmit/transmit5/features/

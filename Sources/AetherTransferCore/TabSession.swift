@@ -1,5 +1,21 @@
 import Foundation
 
+public enum TabTitleStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case server
+    case folder
+    case serverAndFolder
+
+    public var id: String { rawValue }
+
+    public var localizedTitle: String {
+        switch self {
+        case .server: return L10n.tr("服务器名称", "Server Name")
+        case .folder: return L10n.tr("当前文件夹", "Current Folder")
+        case .serverAndFolder: return L10n.tr("服务器 & 文件夹", "Server & Folder")
+        }
+    }
+}
+
 public struct TabSession: Identifiable, Hashable, Sendable {
     public let id: UUID
     public var title: String
@@ -64,6 +80,28 @@ public struct TabSessionManager: Sendable {
             let nextIndex = min(index, tabs.count - 1)
             activeTabId = tabs[nextIndex].id
         }
+    }
+
+    @discardableResult
+    public mutating func duplicateTab(id: UUID) -> UUID? {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return nil }
+        let source = tabs[index]
+        let copy = TabSession(
+            title: source.title,
+            localPath: source.localPath,
+            remotePath: source.remotePath,
+            connectedProfileId: source.connectedProfileId,
+            connectedProfileName: source.connectedProfileName
+        )
+        tabs.insert(copy, at: index + 1)
+        activeTabId = copy.id
+        return copy.id
+    }
+
+    public mutating func closeOtherTabs(keeping id: UUID) {
+        guard let target = tabs.first(where: { $0.id == id }) else { return }
+        tabs = [target]
+        activeTabId = target.id
     }
 
     public mutating func updateActiveTab(localPath: String? = nil, remotePath: String? = nil,

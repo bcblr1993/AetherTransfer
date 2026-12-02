@@ -35,7 +35,10 @@ struct OutlineFileActionCallbacks {
     var onNewFolder: ((String?) -> Void)?
     var onNewFile: ((String?) -> Void)?
     var onRename: ((FileEntry) -> Void)?
+    var onMove: (([FileEntry]) -> Void)?
     var onDuplicate: ((FileEntry) -> Void)?
+    var onRevealInFinder: (([FileEntry]) -> Void)?
+    var onOpenWithDefaultApp: (([FileEntry]) -> Void)?
     var onCopyPath: ((FileEntry) -> Void)?
     var onCopyURL: ((FileEntry) -> Void)?
     var onGetInfo: ((FileEntry) -> Void)?
@@ -58,7 +61,10 @@ struct OutlineFileActionCallbacks {
         onNewFolder: ((String?) -> Void)? = nil,
         onNewFile: ((String?) -> Void)? = nil,
         onRename: ((FileEntry) -> Void)? = nil,
+        onMove: (([FileEntry]) -> Void)? = nil,
         onDuplicate: ((FileEntry) -> Void)? = nil,
+        onRevealInFinder: (([FileEntry]) -> Void)? = nil,
+        onOpenWithDefaultApp: (([FileEntry]) -> Void)? = nil,
         onCopyPath: ((FileEntry) -> Void)? = nil,
         onCopyURL: ((FileEntry) -> Void)? = nil,
         onGetInfo: ((FileEntry) -> Void)? = nil,
@@ -80,7 +86,10 @@ struct OutlineFileActionCallbacks {
         self.onNewFolder = onNewFolder
         self.onNewFile = onNewFile
         self.onRename = onRename
+        self.onMove = onMove
         self.onDuplicate = onDuplicate
+        self.onRevealInFinder = onRevealInFinder
+        self.onOpenWithDefaultApp = onOpenWithDefaultApp
         self.onCopyPath = onCopyPath
         self.onCopyURL = onCopyURL
         self.onGetInfo = onGetInfo
@@ -1064,6 +1073,18 @@ extension OutlineFileTableView {
                         onExternalEdit(entry)
                     })
                 }
+                if !parent.isRemote {
+                    if let onOpenDefault = callbacks.onOpenWithDefaultApp {
+                        menu.addItem(OutlineClosureMenuItem(title: L10n.tr("使用默认应用打开", "Open with Default App")) {
+                            onOpenDefault([entry])
+                        })
+                    }
+                    if let onReveal = callbacks.onRevealInFinder {
+                        menu.addItem(OutlineClosureMenuItem(title: L10n.tr("在访达中显示", "Reveal in Finder")) {
+                            onReveal([entry])
+                        })
+                    }
+                }
 
                 menu.addItem(.separator())
 
@@ -1090,6 +1111,11 @@ extension OutlineFileTableView {
                 if let onRename = callbacks.onRename {
                     menu.addItem(OutlineClosureMenuItem(title: L10n.tr("重命名…", "Rename…")) {
                         onRename(entry)
+                    })
+                }
+                if let onMove = callbacks.onMove {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("移动至…", "Move To…")) {
+                        onMove([entry])
                     })
                 }
                 if callbacks.canDuplicate, let onDuplicate = callbacks.onDuplicate {
@@ -1128,6 +1154,16 @@ extension OutlineFileTableView {
                     }
                     item.isEnabled = callbacks.canTransferOpposite
                     menu.addItem(item)
+                }
+                if let onMove = callbacks.onMove {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("移动所选 \(targets.count) 项…", "Move \(targets.count) Items…")) {
+                        onMove(targets)
+                    })
+                }
+                if !parent.isRemote, let onReveal = callbacks.onRevealInFinder {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("在访达中显示", "Reveal in Finder")) {
+                        onReveal(targets)
+                    })
                 }
 
                 if let onDelete = callbacks.onDelete {
