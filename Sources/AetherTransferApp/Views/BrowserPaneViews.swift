@@ -492,8 +492,8 @@ struct MainView: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var rulesStore: RulesAndTranscriptStore
     @ObservedObject private var v3Store: TransmitV3UIStore
-    @StateObject private var appearance = PaneAppearanceState()
-    @StateObject private var layout = PaneLayoutController()
+    @ObservedObject private var appearance: PaneAppearanceState
+    @ObservedObject private var layout: PaneLayoutController
     @State private var showConnect = false
     @State private var query = ""
 
@@ -501,56 +501,72 @@ struct MainView: View {
         self.workspace = workspace
         self._rulesStore = ObservedObject(wrappedValue: workspace.rulesAndTranscriptStore)
         self._v3Store = ObservedObject(wrappedValue: workspace.v3UIStore)
+        self._appearance = ObservedObject(wrappedValue: workspace.appearance)
+        self._layout = ObservedObject(wrappedValue: workspace.layout)
     }
 
     private var activeLeftRole: BrowserPaneRole {
-        (layout.leftPaneSource == .primaryRemote && workspace.connectedProfile != nil)
-            ? .primaryRemote
-            : .leftLocal
+        workspace.activeLeftPaneRole
     }
 
     private var activeRightRole: BrowserPaneRole {
-        switch layout.rightPaneSource {
-        case .primaryRemote: return .primaryRemote
-        case .secondLocal: return .secondLocal
-        case .secondRemote: return .secondRemote
-        }
+        workspace.activeRightPaneRole
     }
 
     private var focusedPaneRole: BrowserPaneRole {
-        switch layout.focusMode {
-        case .localOnly: return activeLeftRole
-        case .remoteOnly: return activeRightRole
-        case .dualPane:
-            return layout.activePaneSide == .left ? activeLeftRole : activeRightRole
+        workspace.focusedPaneRole
+    }
+
+    private func resolveSelectedEntries(
+        selection: Set<String>,
+        files: [FileEntry],
+        role: BrowserPaneRole
+    ) -> [FileEntry] {
+        let side = appearance.paneSide(for: role, layout: layout)
+        if appearance.displayMode(for: side) == .columns,
+           let millerEntry = layout.millerSelectedEntries[role] {
+            return [millerEntry]
+        }
+        let directMatches = files.filter { selection.contains($0.id) }
+        if !directMatches.isEmpty || selection.isEmpty || role.isRemote {
+            return directMatches
+        }
+        return selection.compactMap { path in
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return nil }
+            let url = URL(fileURLWithPath: path)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+            let size = (attrs?[.size] as? Int64) ?? 0
+            let modified = attrs?[.modificationDate] as? Date
+            return FileEntry(
+                name: url.lastPathComponent,
+                path: path,
+                isDirectory: isDir.boolValue,
+                size: size,
+                modified: modified
+            )
         }
     }
 
     private var leftSelectedEntries: [FileEntry] {
-        if appearance.displayMode == .columns, let millerEntry = layout.millerSelectedEntries[activeLeftRole] {
-            return [millerEntry]
-        }
         switch activeLeftRole {
         case .leftLocal:
-            return workspace.localFiles.filter { workspace.localSelection.contains($0.id) }
+            return resolveSelectedEntries(selection: workspace.localSelection, files: workspace.localFiles, role: .leftLocal)
         case .primaryRemote:
-            return workspace.remoteFiles.filter { workspace.remoteSelection.contains($0.id) }
+            return resolveSelectedEntries(selection: workspace.remoteSelection, files: workspace.remoteFiles, role: .primaryRemote)
         default:
             return []
         }
     }
 
     private var rightSelectedEntries: [FileEntry] {
-        if appearance.displayMode == .columns, let millerEntry = layout.millerSelectedEntries[activeRightRole] {
-            return [millerEntry]
-        }
         switch activeRightRole {
         case .primaryRemote:
-            return workspace.remoteFiles.filter { workspace.remoteSelection.contains($0.id) }
+            return resolveSelectedEntries(selection: workspace.remoteSelection, files: workspace.remoteFiles, role: .primaryRemote)
         case .secondLocal:
-            return layout.secondLocalFiles.filter { layout.secondLocalSelection.contains($0.id) }
+            return resolveSelectedEntries(selection: layout.secondLocalSelection, files: layout.secondLocalFiles, role: .secondLocal)
         case .secondRemote:
-            return layout.secondRemoteFiles.filter { layout.secondRemoteSelection.contains($0.id) }
+            return resolveSelectedEntries(selection: layout.secondRemoteSelection, files: layout.secondRemoteFiles, role: .secondRemote)
         default:
             return []
         }
@@ -572,99 +588,101 @@ struct MainView: View {
         return nil
     }
 
+    private var sharedServerItems: [LaunchpadSharedServerItem] {
+        workspace.discoveredLocalServers.map { server in
+            LaunchpadSharedServerItem(
+                id: server.id,
+                name: server.name,
+                subtitle: "\(server.protocolKind.title) · \(server.host):\(server.port)",
+                protocolKind: server.protocolKind,
+                host: server.host,
+                port: server.port
+            )
+        }
+    }
+
+    private var historyItems: [LaunchpadHistoryItem] {
+        workspace.connectionHistory.map { entry in
+            let matchedProfile = entry.profileId.flatMap { pid in
+                workspace.profiles.first(where: { $0.id == pid })
+            }
+            let snapshot = matchedProfile ?? ServerProfile(
+                name: entry.name,
+                host: entry.host,
+                port: entry.port,
+                username: entry.username,
+                protocolKind: entry.protocolKind,
+                initialPath: entry.remotePath,
+                colorTag: entry.colorTag ?? ""
+            )
+            return LaunchpadHistoryItem(
+                id: entry.id,
+                profileId: entry.profileId,
+                name: entry.name,
+                host: entry.host,
+                dateLabel: ConnectionHistoryStore.relativeDateLabel(for: entry.connectedAt),
+                colorTag: entry.colorTag ?? "",
+                protocolKind: entry.protocolKind,
+                profileSnapshot: snapshot
+            )
+        }
+    }
+
     var body: some View {
-        NavigationSplitView {
-            SidebarView(workspace: workspace, layout: layout, showConnect: $showConnect)
-                .navigationSplitViewColumnWidth(min: 205, ideal: 235, max: 310)
-        } detail: {
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    TabBarView(workspace: workspace)
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                paneWorkspaceView
+
+                if rulesStore.isActivityDrawerVisible {
                     Divider()
+                    ActivityQueueDrawer(workspace: workspace)
+                        .frame(height: 190)
+                }
 
-                    paneWorkspaceView
-
-                    if rulesStore.isActivityDrawerVisible {
-                        Divider()
-                        ActivityQueueDrawer(workspace: workspace)
-                            .frame(height: 190)
-                    }
-
+                if appearance.showStatusBar {
                     Divider()
                     StatusBarView(workspace: workspace, layout: layout)
                 }
+            }
 
-                if workspace.showInspector {
-                    Divider()
-                    FileInspectorView(
-                        entry: inspectedTarget?.entry,
-                        isRemoteOverride: inspectedTarget?.isRemote,
-                        workspace: workspace
-                    )
-                    .frame(width: 290)
-                    .background(.ultraThinMaterial)
-                }
+            if workspace.showInspector {
+                Divider()
+                FileInspectorView(
+                    entry: inspectedTarget?.entry,
+                    isRemoteOverride: inspectedTarget?.isRemote,
+                    workspace: workspace
+                )
+                .frame(width: 290)
+                .background(.ultraThinMaterial)
             }
         }
-        .navigationTitle("AetherTransfer")
+        .background(WindowTitlebarConfigurator())
+        .navigationTitle("")
         .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                Button(action: { workspace.goBackPane(role: focusedPaneRole, layout: layout) }) {
-                    Image(systemName: "chevron.left")
-                }
-                .disabled(!canGoBackFocused)
-                .help(L10n.tr("后退 (⌘[)", "Back (⌘[)"))
-                .accessibilityLabel(L10n.tr("后退", "Back"))
-
-                Button(action: { workspace.goForwardPane(role: focusedPaneRole, layout: layout) }) {
-                    Image(systemName: "chevron.right")
-                }
-                .disabled(!canGoForwardFocused)
-                .help(L10n.tr("前进 (⌘])", "Forward (⌘])"))
-                .accessibilityLabel(L10n.tr("前进", "Forward"))
+            ToolbarItem(placement: .navigation) {
+                TitlebarTabStripView(workspace: workspace)
             }
 
-            ToolbarItemGroup(placement: .principal) {
-                Picker(L10n.tr("视图", "View"), selection: Binding(
-                    get: { appearance.displayMode },
-                    set: { appearance.applyDisplayMode($0, to: workspace) }
-                )) {
-                    ForEach(BrowserDisplayMode.allCases) { mode in
-                        Label(mode.localizedTitle, systemImage: mode.systemImage).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 205)
+            let leftAction = BrowserTransferRouter.oppositeAction(from: activeLeftRole, workspace: workspace, layout: layout)
+            let rightAction = BrowserTransferRouter.oppositeAction(from: activeRightRole, workspace: workspace, layout: layout)
+            let uploadPair = activeLeftRole == .leftLocal
+                ? (entries: leftSelectedEntries, action: leftAction)
+                : (entries: rightSelectedEntries, action: rightAction)
+            let downloadPair = activeRightRole == .primaryRemote
+                ? (entries: rightSelectedEntries, action: rightAction)
+                : (entries: leftSelectedEntries, action: leftAction)
 
-                Picker(L10n.tr("布局", "Layout"), selection: $layout.focusMode) {
-                    Image(systemName: "sidebar.left")
-                        .help(L10n.tr("仅显示左侧面板", "Left Pane Only"))
-                        .accessibilityLabel(L10n.tr("仅显示左侧面板", "Left Pane Only"))
-                        .tag(WorkspaceFocusMode.localOnly)
-                    Image(systemName: "rectangle.split.2x1")
-                        .help(L10n.tr("双栏对比布局", "Dual Pane"))
-                        .accessibilityLabel(L10n.tr("双栏对比布局", "Dual Pane"))
-                        .tag(WorkspaceFocusMode.dualPane)
-                    Image(systemName: "sidebar.right")
-                        .help(L10n.tr("仅显示右侧面板", "Right Pane Only"))
-                        .accessibilityLabel(L10n.tr("仅显示右侧面板", "Right Pane Only"))
-                        .tag(WorkspaceFocusMode.remoteOnly)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 108)
-                .accessibilityLabel(L10n.tr("面板布局", "Pane Layout"))
-            }
-
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button(action: {
-                    workspace.editingProfile = nil
-                    showConnect = true
-                }) {
-                    Label(L10n.tr("快速连接", "Connect"), systemImage: "plus")
-                }
-                .accessibilityLabel(L10n.tr("快速连接服务器", "Quick Connect Server"))
-
-                Button(action: {
+            TitlebarTrailingControls(
+                workspace: workspace,
+                layout: layout,
+                v3Store: v3Store,
+                searchQuery: $query,
+                focusedPaneRole: focusedPaneRole,
+                canUploadSelection: !uploadPair.entries.isEmpty && uploadPair.action.isEnabled,
+                canDownloadSelection: !downloadPair.entries.isEmpty && downloadPair.action.isEnabled,
+                onUploadSelection: { uploadPair.action.perform(uploadPair.entries) },
+                onDownloadSelection: { downloadPair.action.perform(downloadPair.entries) },
+                onRefreshAll: {
                     workspace.refreshLocal()
                     workspace.refreshRemote()
                     if layout.rightPaneSource == .secondLocal {
@@ -672,90 +690,9 @@ struct MainView: View {
                     } else if layout.rightPaneSource == .secondRemote {
                         layout.refreshSecondRemote(workspace: workspace)
                     }
-                }) {
-                    Label(L10n.tr("刷新", "Refresh"), systemImage: "arrow.clockwise")
                 }
-
-                let leftAction = BrowserTransferRouter.oppositeAction(from: activeLeftRole, workspace: workspace, layout: layout)
-                Button(action: { leftAction.perform(leftSelectedEntries) }) {
-                    Label(leftAction.shortTitle, systemImage: "arrow.up")
-                }
-                .disabled(leftSelectedEntries.isEmpty || !leftAction.isEnabled)
-                .buttonStyle(.glassProminent)
-                .help(leftAction.title)
-
-                let rightAction = BrowserTransferRouter.oppositeAction(from: activeRightRole, workspace: workspace, layout: layout)
-                Button(action: { rightAction.perform(rightSelectedEntries) }) {
-                    Label(rightAction.shortTitle, systemImage: "arrow.down")
-                }
-                .disabled(rightSelectedEntries.isEmpty || !rightAction.isEnabled)
-                .buttonStyle(.glassProminent)
-                .help(rightAction.title)
-
-                Button(action: { workspace.startSyncAnalysis() }) {
-                    Label(L10n.tr("同步", "Sync"), systemImage: "arrow.triangle.2.circlepath")
-                }
-                .disabled(workspace.connectedProfile == nil || workspace.isAnalyzingSync)
-                .help(L10n.tr("文件夹双向/单向同步… (⇧⌘S)", "Folder Synchronization… (⇧⌘S)"))
-
-                Button(action: { workspace.toggleSyncBrowsing() }) {
-                    Label(L10n.tr("同步浏览", "Sync Browse"), systemImage: workspace.isSyncBrowsingEnabled ? "link.circle.fill" : "link.circle")
-                }
-                .disabled(workspace.connectedProfile == nil)
-                .help(L10n.tr("同步导航：保持两端同步浏览对应文件夹", "Synchronized Browsing: Mirror directory navigation between panes"))
-
-                Button(action: { workspace.showInspector.toggle() }) {
-                    Label(L10n.tr("检查器", "Inspector"), systemImage: "info.circle")
-                }
-                .help(L10n.tr("显示文件检查器 (⌘I)", "Toggle File Inspector (⌘I)"))
-
-                Button(action: { rulesStore.isActivityDrawerVisible.toggle() }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "list.bullet.rectangle")
-                        if workspace.activeTransferCount > 0 {
-                            Text("\(workspace.activeTransferCount)")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(Color.accentColor))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                }
-                .help(L10n.tr("传输队列", "Activity Queue"))
-
-                Button(action: { workspace.openUpdateWindowAndCheck() }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: workspace.hasAvailableUpdate ? "arrow.down.app.fill" : "arrow.triangle.2.circlepath.doc.on.clipboard")
-                            .foregroundStyle(workspace.hasAvailableUpdate ? Color.green : Color.primary)
-                        if workspace.hasAvailableUpdate {
-                            Text("NEW")
-                                .font(.system(size: 9, weight: .bold))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(Color.green))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                }
-                .help(L10n.tr("软件在线更新 (⌘U)", "Software Update (⌘U)"))
-
-                if workspace.connectedProfile != nil {
-                    Button(action: { v3Store.showRawCommandSheet = true }) {
-                        Label(L10n.tr("发送原始命令…", "Send Raw Command…"), systemImage: "apple.terminal")
-                    }
-                    .help(L10n.tr("发送原始服务器命令…", "Send Raw Command…"))
-                    .accessibilityLabel(L10n.tr("发送原始命令", "Send Raw Command"))
-
-                    Button(action: { workspace.disconnect() }) {
-                        Label(L10n.tr("断开", "Disconnect"), systemImage: "eject.fill")
-                    }
-                    .help(L10n.tr("断开远程连接", "Disconnect Remote Server"))
-                    .accessibilityLabel(L10n.tr("断开远程连接", "Disconnect Remote Server"))
-                }
-            }
+            )
         }
-        .searchable(text: $query, prompt: L10n.tr("在当前目录搜索", "Search current folder"))
         .sheet(isPresented: $showConnect) {
             ConnectionView(workspace: workspace, existingProfile: workspace.editingProfile)
         }
@@ -839,8 +776,10 @@ struct MainView: View {
             SecondRemoteQuickEditorSheet(workspace: workspace, layout: layout, context: ctx)
         }
         .onAppear {
-            appearance.syncFromWorkspaceViewMode(workspace.viewMode)
-            v3Store.displayMode = appearance.displayMode
+            if workspace.viewMode != .list {
+                appearance.syncFromWorkspaceViewMode(workspace.viewMode)
+            }
+            v3Store.displayMode = workspace.focusedPaneDisplayMode
             if workspace.connectedProfile != nil && rulesStore.defaultFocusPane == .remoteWhenConnected {
                 layout.activePaneSide = .right
             }
@@ -881,19 +820,6 @@ struct MainView: View {
                 layout.refreshSecondLocal(showHidden: workspace.showHidden)
             }
         }
-        .onChange(of: workspace.viewMode) { _, newValue in
-            appearance.syncFromWorkspaceViewMode(newValue)
-        }
-        .onChange(of: appearance.displayMode) { _, newMode in
-            if v3Store.displayMode != newMode {
-                v3Store.displayMode = newMode
-            }
-        }
-        .onChange(of: v3Store.displayMode) { _, newMode in
-            if appearance.displayMode != newMode {
-                appearance.applyDisplayMode(newMode, to: workspace)
-            }
-        }
         .onChange(of: layout.rightPaneSource) { _, newSource in
             if newSource == .secondLocal {
                 layout.activateSecondLocal(showHidden: workspace.showHidden)
@@ -911,24 +837,6 @@ struct MainView: View {
             } else if rulesStore.defaultFocusPane == .remoteWhenConnected {
                 layout.activePaneSide = .right
             }
-        }
-    }
-
-    private var canGoBackFocused: Bool {
-        switch focusedPaneRole {
-        case .leftLocal: return workspace.localHistory.canGoBack
-        case .primaryRemote: return workspace.remoteHistory.canGoBack
-        case .secondLocal: return layout.secondLocalHistory.canGoBack
-        case .secondRemote: return layout.secondRemoteHistory.canGoBack
-        }
-    }
-
-    private var canGoForwardFocused: Bool {
-        switch focusedPaneRole {
-        case .leftLocal: return workspace.localHistory.canGoForward
-        case .primaryRemote: return workspace.remoteHistory.canGoForward
-        case .secondLocal: return layout.secondLocalHistory.canGoForward
-        case .secondRemote: return layout.secondRemoteHistory.canGoForward
         }
     }
 
@@ -1020,14 +928,32 @@ struct MainView: View {
                     layout: layout
                 )
             } else {
-                VStack(spacing: 0) {
-                    RightPaneSourceHeaderBar(layout: layout, workspace: workspace)
-                    Divider()
-                    DisconnectedStateView(showConnect: $showConnect, workspace: workspace) {
+                DisconnectedStateView(
+                    showConnect: $showConnect,
+                    workspace: workspace,
+                    externalSearchQuery: query,
+                    extraSharedServers: sharedServerItems,
+                    extraHistory: historyItems,
+                    onSwitchPaneSource: {
+                        layout.rightPaneSource = .secondLocal
+                        layout.activateSecondLocal(showHidden: workspace.showHidden)
+                    },
+                    onConnectSharedServer: { shared in
+                        var draft = ServerProfile(
+                            name: shared.name,
+                            host: shared.host,
+                            port: shared.port,
+                            protocolKind: shared.protocolKind
+                        )
+                        draft.id = UUID()
+                        workspace.editingProfile = draft
+                        showConnect = true
+                    },
+                    onDropWithoutConnection: {
                         workspace.error = L10n.tr("请先连接服务器，再把文件拖到这里上传。",
                                                   "Connect to a server first, then drop files here to upload.")
                     }
-                }
+                )
             }
 
         case .secondLocal:
@@ -1084,9 +1010,9 @@ private struct RightPaneSourceHeaderBar: View {
             RightPaneSourceMenu(layout: layout, workspace: workspace)
             Spacer()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(.bar)
     }
 }
 
@@ -1327,348 +1253,6 @@ private struct SecondRemoteQuickEditorSheet: View {
     }
 }
 
-// MARK: - Tab Bar View
-
-struct TabBarView: View {
-    @ObservedObject var workspace: Workspace
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(workspace.tabManager.tabs) { tab in
-                        let isActive = tab.id == workspace.tabManager.activeTabId
-                        HStack(spacing: 6) {
-                            Image(systemName: tab.connectedProfileId != nil ? "server.rack" : "internaldrive")
-                                .font(.system(size: 11))
-                                .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-
-                            Text(tab.title)
-                                .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                                .lineLimit(1)
-
-                            if workspace.tabManager.tabs.count > 1 {
-                                Button {
-                                    workspace.closeTab(tab.id)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(L10n.tr("关闭标签页", "Close Tab"))
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(isActive ? Color.primary.opacity(0.1) : Color.primary.opacity(0.03))
-                        )
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            workspace.selectTab(tab.id)
-                        }
-                    }
-                }
-            }
-
-            Button {
-                workspace.addNewTab()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11))
-                    .padding(5)
-            }
-            .buttonStyle(.borderless)
-            .help(L10n.tr("新建标签页 (⌘T)", "New Tab (⌘T)"))
-            .accessibilityLabel(L10n.tr("新建标签页", "New Tab"))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(.ultraThinMaterial)
-    }
-}
-
-// MARK: - Sidebar View
-
-struct SidebarView: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject var layout: PaneLayoutController
-    @Binding var showConnect: Bool
-    @State private var isPlacesPinTargeted = false
-
-    var body: some View {
-        List(selection: $workspace.selectedServer) {
-            Section {
-                ForEach(PlaceItem.defaultPlaces()) { place in
-                    Button {
-                        navigateLocalPlace(place.path)
-                    } label: {
-                        Label(place.name, systemImage: place.systemImage)
-                    }
-                    .buttonStyle(.plain)
-                    .dropDestination(for: DroppedItem.self) { items, _ in
-                        return workspace.handleDrop(items, to: .leftLocal, directory: place.path, layout: layout)
-                    }
-                }
-
-                ForEach(layout.customPlaces) { custom in
-                    Button {
-                        openCustomPlace(custom)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Label(custom.name, systemImage: custom.systemImage)
-                            Spacer()
-                            if custom.isRemote {
-                                Text(L10n.tr("远程", "Remote"))
-                                    .font(.system(size: 9, weight: .medium))
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .dropDestination(for: DroppedItem.self) { items, _ in
-                        return handleDropOnCustomPlace(items, place: custom)
-                    }
-                    .contextMenu {
-                        Button(L10n.tr("打开", "Open")) {
-                            openCustomPlace(custom)
-                        }
-                        Button(L10n.tr("复制路径", "Copy Path")) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(custom.path, forType: .string)
-                        }
-                        Divider()
-                        Button(L10n.tr("从常用位置取消固定", "Unpin from Places"), role: .destructive) {
-                            layout.unpinCustomPlace(custom)
-                        }
-                    }
-                }
-
-                HStack(spacing: 6) {
-                    Image(systemName: isPlacesPinTargeted ? "pin.fill" : "pin")
-                        .font(.caption2)
-                        .foregroundStyle(isPlacesPinTargeted ? Color.accentColor : Color.secondary)
-                    Text(L10n.tr("拖放文件夹固定到此处", "Drop folder here to pin"))
-                        .font(.caption)
-                        .foregroundStyle(isPlacesPinTargeted ? Color.accentColor : Color.secondary)
-                }
-                .padding(.vertical, 3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(isPlacesPinTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
-                )
-                .dropDestination(for: DroppedItem.self) { items, _ in
-                    return layout.pinDroppedItems(
-                        items,
-                        connectedProfileId: workspace.connectedProfile?.id,
-                        secondRemoteProfileId: layout.secondRemoteProfile?.id
-                    )
-                } isTargeted: { targeted in
-                    isPlacesPinTargeted = targeted
-                }
-            } header: {
-                HStack {
-                    Text(L10n.tr("常用位置", "Places"))
-                    Spacer()
-                    Button {
-                        let name = (workspace.localPath as NSString).lastPathComponent
-                        layout.pinCustomPlace(name: name, path: workspace.localPath, isRemote: false, profileId: nil)
-                    } label: {
-                        Image(systemName: "pin.fill")
-                            .font(.caption2)
-                    }
-                    .buttonStyle(.borderless)
-                    .help(L10n.tr("固定当前本地文件夹", "Pin Current Local Folder"))
-                    .accessibilityLabel(L10n.tr("固定当前本地文件夹", "Pin Current Local Folder"))
-                }
-                .dropDestination(for: DroppedItem.self) { items, _ in
-                    return layout.pinDroppedItems(
-                        items,
-                        connectedProfileId: workspace.connectedProfile?.id,
-                        secondRemoteProfileId: layout.secondRemoteProfile?.id
-                    )
-                }
-            }
-
-            let groups = ServerProfile.grouped(workspace.profiles)
-            ForEach(groups) { group in
-                let displayGroup = group.groupName == "未分组" ? L10n.tr("未分组", "Ungrouped") : group.groupName
-                Section(displayGroup) {
-                    ForEach(group.profiles) { profile in
-                        HStack(spacing: 8) {
-                            Image(systemName: "server.rack")
-                                .foregroundStyle(workspace.connectedProfile?.id == profile.id ? Color.accentColor : Color.secondary)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(profile.name.isEmpty ? profile.host : profile.name)
-                                    .fontWeight(workspace.connectedProfile?.id == profile.id ? .semibold : .regular)
-                                Text("\(profile.protocolKind.title) · \(profile.host):\(profile.port)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            ProtocolBadge(protocolKind: profile.protocolKind)
-                        }
-                        .contentShape(Rectangle())
-                        .tag(profile.id)
-                        .onTapGesture(count: 2) { workspace.connectSaved(profile) }
-                        .contextMenu {
-                            Button(L10n.tr("连接", "Connect")) { workspace.connectSaved(profile) }
-                            Button(L10n.tr("在右侧第二窗格连接", "Connect in Right Second Pane")) {
-                                layout.rightPaneSource = .secondRemote
-                                layout.connectSecondRemoteSaved(profile, workspace: workspace)
-                            }
-                            Button(L10n.tr("编辑书签…", "Edit Bookmark…")) {
-                                workspace.editingProfile = profile
-                                showConnect = true
-                            }
-                            Button(L10n.tr("创建副本", "Duplicate")) { workspace.duplicateProfile(profile) }
-                            Divider()
-                            Button(L10n.tr("删除", "Delete"), role: .destructive) { workspace.deleteProfile(profile) }
-                        }
-                    }
-                }
-            }
-
-            Section {
-                Button {
-                    workspace.editingProfile = nil
-                    showConnect = true
-                } label: {
-                    Label(L10n.tr("添加新服务器…", "Add New Server…"), systemImage: "plus.circle")
-                }
-                .buttonStyle(.plain)
-            }
-
-            Section(L10n.tr("书签与更新", "Bookmarks & Updates")) {
-                Button {
-                    workspace.showEncryptedSyncSheet = true
-                } label: {
-                    Label(L10n.tr("加密书签同步 (.aethersync)…", "Encrypted Sync (.aethersync)…"), systemImage: "lock.icloud")
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    workspace.showSSHKeyManager = true
-                } label: {
-                    Label(L10n.tr("SSH 密钥管理器…", "SSH Key Manager…"), systemImage: "key.horizontal")
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    _ = workspace.importSSHConfigHosts()
-                } label: {
-                    Label(L10n.tr("导入 ~/.ssh/config 主机", "Import ~/.ssh/config"), systemImage: "terminal")
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    exportBookmarks()
-                } label: {
-                    Label(L10n.tr("导出书签 (JSON)…", "Export Bookmarks (JSON)…"), systemImage: "square.and.arrow.up")
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    importBookmarks()
-                } label: {
-                    Label(L10n.tr("导入书签 (JSON)…", "Import Bookmarks (JSON)…"), systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    workspace.openUpdateWindowAndCheck()
-                } label: {
-                    HStack {
-                        Label(L10n.tr("检查软件更新…", "Check for Updates…"), systemImage: "arrow.down.app")
-                        if workspace.hasAvailableUpdate {
-                            Spacer()
-                            Circle().fill(Color.green).frame(width: 8, height: 8)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    private func navigateLocalPlace(_ path: String) {
-        if layout.activePaneSide == .right && layout.rightPaneSource == .secondLocal {
-            layout.navigateSecondLocal(to: path, showHidden: workspace.showHidden)
-        } else {
-            workspace.navigateLocal(to: path)
-            layout.recordPathVisit(path, remote: false)
-        }
-    }
-
-    private func openCustomPlace(_ place: CustomPlaceItem) {
-        if !place.isRemote {
-            navigateLocalPlace(place.path)
-            return
-        }
-        if let pid = place.profileId {
-            if workspace.connectedProfile?.id == pid {
-                workspace.navigateRemote(to: place.path)
-            } else if layout.secondRemoteProfile?.id == pid {
-                layout.navigateSecondRemote(to: place.path, workspace: workspace)
-            } else if var profile = workspace.profiles.first(where: { $0.id == pid }) {
-                if profile.trustedHostKey != nil || profile.protocolKind != .sftp {
-                    profile.initialPath = place.path
-                }
-                workspace.connectSaved(profile)
-            }
-        } else if workspace.connectedProfile != nil {
-            workspace.navigateRemote(to: place.path)
-        }
-    }
-
-    private func handleDropOnCustomPlace(_ items: [DroppedItem], place: CustomPlaceItem) -> Bool {
-        if !place.isRemote {
-            return workspace.handleDrop(items, to: .leftLocal, directory: place.path, layout: layout)
-        }
-        if let pid = place.profileId, workspace.connectedProfile?.id == pid {
-            return workspace.handleDrop(items, to: .primaryRemote, directory: place.path, layout: layout)
-        }
-        if let pid = place.profileId, layout.secondRemoteProfile?.id == pid {
-            return workspace.handleDrop(items, to: .secondRemote, directory: place.path, layout: layout)
-        }
-        return false
-    }
-
-    private func exportBookmarks() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "AetherBookmarks.json"
-        panel.allowedContentTypes = [.json]
-        if panel.runModal() == .OK, let url = panel.url, let data = workspace.exportBookmarksJSON() {
-            do {
-                try data.write(to: url)
-            } catch {
-                workspace.error = L10n.tr("导出书签失败: \(error.localizedDescription)", "Failed to export bookmarks: \(error.localizedDescription)")
-            }
-        }
-    }
-
-    private func importBookmarks() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            do {
-                let data = try Data(contentsOf: url)
-                try workspace.importBookmarksJSON(data)
-            } catch {
-                workspace.error = L10n.tr("导入书签失败: \(error.localizedDescription)", "Failed to import bookmarks: \(error.localizedDescription)")
-            }
-        }
-    }
-}
-
 // MARK: - Go To Folder Popover (⇧⌘G)
 
 private struct GoToFolderPopover: View {
@@ -1793,8 +1377,6 @@ struct FilePaneView: View {
     @ObservedObject var layout: PaneLayoutController
     @ObservedObject private var v3Store: TransmitV3UIStore
 
-    @State private var isEditingPath = false
-    @State private var tempPathText = ""
     @State private var dropTargetID: String?
     @State private var isPaneDropTargeted = false
 
@@ -1829,6 +1411,17 @@ struct FilePaneView: View {
         self._v3Store = ObservedObject(wrappedValue: workspace.v3UIStore)
     }
 
+    private var paneDisplayMode: BrowserDisplayMode {
+        appearance.displayMode(for: side)
+    }
+
+    private var paneDisplayModeBinding: Binding<BrowserDisplayMode> {
+        Binding(
+            get: { appearance.displayMode(for: side) },
+            set: { appearance.applyDisplayMode($0, for: side, workspace: workspace) }
+        )
+    }
+
     private var viewOptionsPopoverBinding: Binding<Bool> {
         Binding(
             get: { v3Store.showViewOptionsPopover && v3Store.viewOptionsPaneRole == role },
@@ -1841,6 +1434,55 @@ struct FilePaneView: View {
                 }
             }
         )
+    }
+
+    private var activeProfileID: UUID? {
+        switch role {
+        case .primaryRemote: return workspace.connectedProfile?.id
+        case .secondRemote: return layout.secondRemoteProfile?.id
+        case .leftLocal, .secondLocal: return nil
+        }
+    }
+
+    private var placesForLeftBar: [PinnedPlace] {
+        PinnedPlace.defaultLocalPlaces() + layout.customPlaces.map(PinnedPlace.init(customPlace:))
+    }
+
+    private var paneSourceOptions: [PaneSourceOption] {
+        if side == .left {
+            if workspace.connectedProfile != nil {
+                return LeftPaneSourceKind.allCases.map { source in
+                    PaneSourceOption(
+                        id: source.rawValue,
+                        title: source.localizedTitle,
+                        systemImage: source == .local ? "laptopcomputer" : "globe",
+                        isSelected: layout.leftPaneSource == source
+                    )
+                }
+            }
+            return [
+                PaneSourceOption(
+                    id: LeftPaneSourceKind.local.rawValue,
+                    title: LeftPaneSourceKind.local.localizedTitle,
+                    systemImage: "laptopcomputer",
+                    isSelected: true
+                )
+            ]
+        }
+        return RightPaneSourceKind.allCases.map { source in
+            let icon: String
+            switch source {
+            case .primaryRemote: icon = "globe"
+            case .secondLocal: icon = "laptopcomputer"
+            case .secondRemote: icon = "server.rack"
+            }
+            return PaneSourceOption(
+                id: source.rawValue,
+                title: source.localizedTitle,
+                systemImage: icon,
+                isSelected: layout.rightPaneSource == source
+            )
+        }
     }
 
     var currentSortField: FileSortField {
@@ -1870,13 +1512,89 @@ struct FilePaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            paneHeaderBar
-            Divider()
-            breadcrumbBar
+            if side == .left && appearance.showPlacesBar {
+                TransmitPlacesBar(
+                    places: placesForLeftBar,
+                    currentPath: path,
+                    currentIsRemote: remote,
+                    onSelectPlace: { place in
+                        selectLeftPlace(place)
+                    },
+                    onRemovePlace: { place in
+                        if !place.isDefault,
+                           let custom = layout.customPlaces.first(where: { $0.id == place.id }) {
+                            layout.unpinCustomPlace(custom)
+                        }
+                    },
+                    onPinDroppedItems: { items in
+                        layout.pinDroppedItems(
+                            items,
+                            connectedProfileId: workspace.connectedProfile?.id,
+                            secondRemoteProfileId: layout.secondRemoteProfile?.id
+                        )
+                    }
+                )
+                Divider()
+            }
+
+            TransmitPaneHeaderBar(
+                isRemote: remote,
+                currentPath: path,
+                isLoading: loading,
+                sourceOptions: paneSourceOptions,
+                profiles: workspace.profiles,
+                connectedProfileID: workspace.connectedProfile?.id,
+                displayMode: paneDisplayModeBinding,
+                showHidden: $workspace.showHidden,
+                showPermissionsColumn: $appearance.showPermissionsColumn,
+                showKindColumn: $appearance.showKindColumn,
+                onSelectSource: { optionId in
+                    selectPaneSource(id: optionId)
+                },
+                onConnectProfile: { profile in
+                    connectFromHeader(profile: profile)
+                },
+                onNavigate: { targetPath in
+                    workspace.navigatePane(to: targetPath, role: role, layout: layout)
+                },
+                onGoToFolder: {
+                    layout.activePaneSide = side
+                    showGoToFolder = true
+                },
+                onRefresh: {
+                    workspace.refreshPane(role: role, layout: layout)
+                },
+                onShowViewOptions: {
+                    layout.activePaneSide = side
+                    if v3Store.showViewOptionsPopover && v3Store.viewOptionsPaneRole == role {
+                        v3Store.showViewOptionsPopover = false
+                    } else {
+                        v3Store.viewOptionsPaneRole = role
+                        v3Store.showViewOptionsPopover = true
+                    }
+                }
+            )
+            .background(.bar)
+            .popover(isPresented: $showGoToFolder) {
+                GoToFolderPopover(
+                    title: L10n.tr("前往文件夹", "Go to Folder"),
+                    currentPath: path,
+                    history: role.isRemote ? layout.remotePathHistory : layout.localPathHistory,
+                    remote: role.isRemote,
+                    onNavigate: { target in
+                        workspace.navigatePane(to: target, role: role, layout: layout)
+                    },
+                    isPresented: $showGoToFolder
+                )
+            }
+            .popover(isPresented: viewOptionsPopoverBinding) {
+                ViewOptionsPopover(workspace: workspace, appearance: appearance)
+            }
+
             Divider()
             paneBodyContent
         }
-        .frame(minWidth: 350, maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
         .simultaneousGesture(TapGesture().onEnded {
             layout.activePaneSide = side
         })
@@ -1895,274 +1613,11 @@ struct FilePaneView: View {
         }
     }
 
-    private var paneHeaderBar: some View {
-        HStack(spacing: 7) {
-            if side == .right {
-                RightPaneSourceMenu(layout: layout, workspace: workspace)
-            } else if workspace.connectedProfile != nil {
-                Menu {
-                    ForEach(LeftPaneSourceKind.allCases) { source in
-                        Button {
-                            layout.leftPaneSource = source
-                        } label: {
-                            HStack {
-                                Text(source.localizedTitle)
-                                if layout.leftPaneSource == source {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: remote ? "network" : "internaldrive")
-                            .foregroundStyle(Color.accentColor)
-                        Text(title)
-                            .fontWeight(.semibold)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .menuStyle(.borderlessButton)
-            } else {
-                Image(systemName: remote ? "network" : "internaldrive")
-                    .foregroundStyle(Color.accentColor)
-                Text(title)
-                    .fontWeight(.semibold)
-            }
-
-            if side == .right && role != .secondLocal {
-                Text(title)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-            }
-
-            Text("(\(files.count))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
-            if loading {
-                ProgressView().controlSize(.small)
-            }
-
-            // Sort & Column Options Menu
-            Menu {
-                ForEach(FileSortField.allCases) { field in
-                    Button {
-                        toggleSortForRole(field)
-                    } label: {
-                        HStack {
-                            Text(field.localizedTitle)
-                            if currentSortField == field {
-                                Image(systemName: currentSortAscending ? "chevron.up" : "chevron.down")
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Toggle(L10n.tr("显示权限列", "Show Permissions Column"), isOn: $appearance.showPermissionsColumn)
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "arrow.up.arrow.down")
-                    Text(currentSortField.localizedTitle)
-                }
-                .font(.caption)
-            }
-            .menuStyle(.borderlessButton)
-            .help(L10n.tr("排序与列选项", "Sort & Column Options"))
-            .accessibilityLabel(L10n.tr("排序与列选项", "Sort and Column Options"))
-
-            Button {
-                viewOptionsPopoverBinding.wrappedValue.toggle()
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-            }
-            .buttonStyle(.borderless)
-            .help(L10n.tr("显示选项…", "View Options…"))
-            .accessibilityLabel(L10n.tr("显示选项", "View Options"))
-            .popover(isPresented: viewOptionsPopoverBinding) {
-                ViewOptionsPopover(workspace: workspace, appearance: appearance)
-            }
-
-            Button(action: { workspace.parentPane(role: role, layout: layout) }) {
-                Image(systemName: "arrow.up")
-            }
-            .help(L10n.tr("上一级文件夹", "Enclosing Folder"))
-            .accessibilityLabel(L10n.tr("上一级文件夹", "Enclosing Folder"))
-            .buttonStyle(.borderless)
-
-            Button(action: { workspace.createFolder(in: role, layout: layout) }) {
-                Image(systemName: "folder.badge.plus")
-            }
-            .help(L10n.tr("新建文件夹", "New Folder"))
-            .accessibilityLabel(L10n.tr("新建文件夹", "New Folder"))
-            .buttonStyle(.borderless)
-
-            Button(action: { workspace.createNewFile(in: role, layout: layout) }) {
-                Image(systemName: "doc.badge.plus")
-            }
-            .help(L10n.tr("新建空文件 (⌥⌘N)", "New Empty File (⌥⌘N)"))
-            .accessibilityLabel(L10n.tr("新建空文件", "New Empty File"))
-            .buttonStyle(.borderless)
-
-            if !remote {
-                Button(action: {
-                    if role == .secondLocal { layout.chooseSecondLocal(showHidden: workspace.showHidden) }
-                    else { workspace.chooseLocal() }
-                }) {
-                    Image(systemName: "folder")
-                }
-                .help(L10n.tr("选取文件夹…", "Choose Folder…"))
-                .accessibilityLabel(L10n.tr("选取文件夹", "Choose Folder"))
-                .buttonStyle(.borderless)
-            } else if role == .secondRemote {
-                Button(action: { layout.disconnectSecondRemote() }) {
-                    Image(systemName: "eject")
-                }
-                .help(L10n.tr("断开第二个服务器", "Disconnect Second Server"))
-                .accessibilityLabel(L10n.tr("断开第二个服务器", "Disconnect Second Server"))
-                .buttonStyle(.borderless)
-            }
-
-            if role == .leftLocal || role == .primaryRemote {
-                Button(action: { workspace.openTerminal(remote: remote) }) {
-                    Image(systemName: "terminal")
-                }
-                .help(L10n.tr("在终端中打开", "Open in Terminal"))
-                .accessibilityLabel(L10n.tr("在终端中打开", "Open in Terminal"))
-                .buttonStyle(.borderless)
-            }
-
-            if role == .primaryRemote && workspace.connectedProfile != nil {
-                Button(action: { v3Store.showRawCommandSheet = true }) {
-                    Image(systemName: "apple.terminal")
-                }
-                .help(L10n.tr("发送原始命令…", "Send Raw Command…"))
-                .accessibilityLabel(L10n.tr("发送原始命令", "Send Raw Command"))
-                .buttonStyle(.borderless)
-            }
-
-            let quickLookTarget: FileEntry? = (appearance.displayMode == .columns ? layout.millerSelectedEntries[role] : nil)
-                ?? selection.first.flatMap { selId in files.first(where: { $0.id == selId }) }
-
-            Button(action: {
-                if let entry = quickLookTarget {
-                    workspace.previewEntry(entry, in: role, layout: layout)
-                }
-            }) {
-                Image(systemName: "eye")
-            }
-            .help(L10n.tr("快速查看 (Quick Look)", "Quick Look"))
-            .accessibilityLabel(L10n.tr("快速查看", "Quick Look"))
-            .buttonStyle(.borderless)
-            .disabled(quickLookTarget == nil)
-
-            Button(action: { workspace.refreshPane(role: role, layout: layout) }) {
-                Image(systemName: "arrow.clockwise")
-            }
-            .help(L10n.tr("刷新", "Refresh"))
-            .accessibilityLabel(L10n.tr("刷新", "Refresh"))
-            .buttonStyle(.borderless)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
-    }
-
-    private var breadcrumbBar: some View {
-        HStack(spacing: 4) {
-            if isEditingPath {
-                TextField(L10n.tr("路径", "Path"), text: $tempPathText)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.body, design: .monospaced))
-                    .onSubmit {
-                        isEditingPath = false
-                        workspace.navigatePane(to: tempPathText, role: role, layout: layout)
-                    }
-                Button(L10n.tr("完成", "Done")) {
-                    isEditingPath = false
-                    workspace.navigatePane(to: tempPathText, role: role, layout: layout)
-                }
-                .buttonStyle(.glassProminent)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 2) {
-                        let crumbs = RemotePath.breadcrumbs(for: path)
-                        ForEach(crumbs) { crumb in
-                            Button {
-                                workspace.navigatePane(to: crumb.path, role: role, layout: layout)
-                            } label: {
-                                Text(crumb.name)
-                                    .font(.system(size: 12, weight: crumb.path == path ? .semibold : .regular))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(crumb.path == path ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.05))
-                                    .cornerRadius(4)
-                            }
-                            .buttonStyle(.plain)
-                            .dropDestination(for: DroppedItem.self) { items, _ in
-                                workspace.handleDrop(items, to: role, directory: crumb.path, layout: layout)
-                            }
-
-                            if crumb.path != crumbs.last?.path {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                }
-
-                Spacer()
-
-                Button {
-                    layout.activePaneSide = side
-                    showGoToFolder = true
-                } label: {
-                    Image(systemName: "arrow.turn.down.right")
-                        .font(.system(size: 11))
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.tr("前往文件夹… (⇧⌘G)", "Go to Folder… (⇧⌘G)"))
-                .accessibilityLabel(L10n.tr("前往文件夹", "Go to Folder"))
-                .popover(isPresented: $showGoToFolder) {
-                    GoToFolderPopover(
-                        title: L10n.tr("前往文件夹", "Go to Folder"),
-                        currentPath: path,
-                        history: role.isRemote ? layout.remotePathHistory : layout.localPathHistory,
-                        remote: role.isRemote,
-                        onNavigate: { target in
-                            workspace.navigatePane(to: target, role: role, layout: layout)
-                        },
-                        isPresented: $showGoToFolder
-                    )
-                }
-
-                Button {
-                    tempPathText = path
-                    isEditingPath = true
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 11))
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.tr("手动输入路径", "Edit Path"))
-                .accessibilityLabel(L10n.tr("手动输入路径", "Edit Path"))
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color.primary.opacity(0.02))
-    }
-
     @ViewBuilder
     private var paneBodyContent: some View {
-        switch appearance.displayMode {
+        switch paneDisplayMode {
         case .list:
-            listTableView(entries: filtered)
+            outlineListBrowserView
 
         case .columns:
             ColumnBrowserView(
@@ -2189,94 +1644,175 @@ struct FilePaneView: View {
         }
     }
 
+    private var outlineCallbacks: OutlineFileActionCallbacks {
+        let opposite = BrowserTransferRouter.oppositeAction(from: role, workspace: workspace, layout: layout)
+        return OutlineFileActionCallbacks(
+            transferOppositeTitle: opposite.title,
+            canTransferOpposite: opposite.isEnabled,
+            canCopyURL: role == .primaryRemote,
+            canDuplicate: role == .leftLocal || role == .primaryRemote,
+            showHidden: workspace.showHidden,
+            onTransferOpposite: { entries in
+                opposite.perform(entries)
+            },
+            onQuickLook: { entry in
+                workspace.previewEntry(entry, in: role, layout: layout)
+            },
+            onOpenOrEdit: { entry in
+                workspace.openEntry(entry, in: role, layout: layout)
+            },
+            onEditBuiltIn: { entry in
+                workspace.openEditorInPane(for: entry, role: role, layout: layout)
+            },
+            onExternalEdit: { entry in
+                workspace.openInExternalEditor(entry, in: role, layout: layout)
+            },
+            onNewFolder: { targetDir in
+                workspace.createFolder(in: role, layout: layout, directoryOverride: targetDir)
+            },
+            onNewFile: { targetDir in
+                workspace.createNewFile(in: role, layout: layout, directoryOverride: targetDir)
+            },
+            onRename: { entry in
+                workspace.renameEntry(entry, in: role, layout: layout)
+            },
+            onDuplicate: { entry in
+                workspace.duplicateItem(entry, remote: role == .primaryRemote)
+            },
+            onCopyPath: { entry in
+                if role == .leftLocal || role == .primaryRemote {
+                    workspace.copyPathOrURL(entry, remote: role == .primaryRemote, asURL: false)
+                } else {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(entry.path, forType: .string)
+                    workspace.flashNotice(L10n.tr("已复制路径", "Copied path"))
+                }
+            },
+            onCopyURL: { entry in
+                workspace.copyPathOrURL(entry, remote: true, asURL: true)
+            },
+            onGetInfo: { entry in
+                layout.activePaneSide = side
+                selection = [entry.id]
+                workspace.showInspector = true
+            },
+            onDelete: { entries in
+                for entry in entries {
+                    workspace.deleteEntry(entry, in: role, layout: layout)
+                }
+            },
+            onRefresh: {
+                workspace.refreshPane(role: role, layout: layout)
+            },
+            onToggleHiddenFiles: {
+                workspace.showHidden.toggle()
+            },
+            onPinFolderToPlaces: { entry, targetPath in
+                let dirPath = entry?.path ?? targetPath
+                let dirName = entry?.name ?? ((dirPath as NSString).lastPathComponent.isEmpty ? "/" : (dirPath as NSString).lastPathComponent)
+                let pid = activeProfileID
+                layout.pinCustomPlace(name: dirName, path: dirPath, isRemote: remote, profileId: pid)
+                workspace.flashNotice(L10n.tr("已固定到常用位置：\(dirName)", "Pinned to Places: \(dirName)"))
+            }
+        )
+    }
+
     @ViewBuilder
-    private func listTableView(entries: [FileEntry]) -> some View {
-        Table(of: FileEntry.self, selection: $selection) {
-            TableColumn(L10n.tr("名称", "Name")) { entry in
-                HStack(spacing: 6) {
-                    ZStack(alignment: .bottomLeading) {
-                        Image(systemName: entry.isDirectory ? "folder.fill" : BrowserIconHelper.symbolName(for: entry))
-                            .foregroundStyle(entry.isDirectory ? Color.accentColor : Color.secondary)
-                        if entry.isSymbolicLink {
-                            Image(systemName: "arrowshape.turn.up.right.fill")
-                                .font(.system(size: 7, weight: .bold))
-                                .padding(1.5)
-                                .background(Circle().fill(.ultraThinMaterial))
-                                .foregroundStyle(Color.primary)
-                                .offset(x: -3, y: 3)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .frame(width: 18, height: 18)
-
-                    Text(entry.name)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    if entry.isSymbolicLink {
-                        Image(systemName: "arrowshape.turn.up.right.fill")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
-                            .help(L10n.tr("符号链接", "Symbolic Link"))
-                            .accessibilityLabel(L10n.tr("符号链接", "Symbolic Link"))
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    activateEntry(entry)
-                }
-            }
-            .width(min: 160, ideal: 230)
-
-            TableColumn(L10n.tr("大小", "Size")) { entry in
-                Text(formattedSize(entry))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            .width(78)
-
-            if appearance.showPermissionsColumn {
-                TableColumn(L10n.tr("权限", "Permissions")) { entry in
-                    FilePermissionsLabel(entry: entry, remote: remote)
-                }
-                .width(88)
-            }
-
-            TableColumn(L10n.tr("种类", "Kind")) { entry in
-                Text(entry.localizedKindDescription)
-                    .foregroundStyle(.secondary)
-            }
-            .width(86)
-
-            TableColumn(L10n.tr("修改日期", "Date Modified")) { entry in
-                Text(formattedDate(entry.modified))
-                    .foregroundStyle(.secondary)
-            }
-            .width(min: 100, ideal: 135)
-        } rows: {
-            tableRows(for: entries)
-        }
-        .dropDestination(for: DroppedItem.self) { items, _ in
-            workspace.handleDrop(items, to: role, directory: nil, layout: layout)
-        }
-        .contextMenu(forSelectionType: String.self) { ids in
-            let selected = files.filter { ids.contains($0.id) }
-            BrowserEntryContextMenu(
-                entries: selected,
-                currentDirectory: path,
-                role: role,
-                workspace: workspace,
-                layout: layout
-            )
-        } primaryAction: { ids in
-            if let entry = files.first(where: { ids.contains($0.id) }) {
+    private var outlineListBrowserView: some View {
+        OutlineFileTableView(
+            rootPath: path,
+            entries: files,
+            selection: $selection,
+            isRemote: remote,
+            profileID: activeProfileID,
+            isLoading: loading,
+            showHidden: workspace.showHidden,
+            query: query,
+            sortField: currentSortField,
+            sortAscending: currentSortAscending,
+            foldersFirst: v3Store.foldersFirst,
+            showPermissionsColumn: $appearance.showPermissionsColumn,
+            showKindColumn: $appearance.showKindColumn,
+            callbacks: outlineCallbacks,
+            onSortChange: { field in
+                toggleSortForRole(field)
+            },
+            onFocusPane: {
+                layout.activePaneSide = side
+            },
+            onActivate: { entry in
                 activateEntry(entry)
+            },
+            loadChildren: { entry in
+                try await workspace.loadOutlineChildren(for: entry, role: role, layout: layout)
+            },
+            makeDragProvider: { entry in
+                workspace.dragProvider(for: entry, role: role, layout: layout)
+            },
+            onDropURLs: { urls, targetDir in
+                let dropped = urls.map { DroppedItem.file($0) }
+                return workspace.handleDrop(dropped, to: role, directory: targetDir, layout: layout)
+            },
+            onDropDraggedFiles: { draggedFiles, targetDir in
+                let dropped = draggedFiles.map { DroppedItem.app($0) }
+                return workspace.handleDrop(dropped, to: role, directory: targetDir, layout: layout)
+            }
+        )
+        .overlay {
+            if filtered.isEmpty && !loading {
+                emptyFolderPlaceholder
+                    .allowsHitTesting(false)
             }
         }
-        .overlay {
-            if entries.isEmpty && !loading {
-                emptyFolderPlaceholder
+    }
+
+    private func selectLeftPlace(_ place: PinnedPlace) {
+        layout.activePaneSide = .left
+        if !place.isRemote {
+            if layout.leftPaneSource != .local {
+                layout.leftPaneSource = .local
             }
+            workspace.navigateLocal(to: place.path)
+            layout.recordPathVisit(place.path, remote: false)
+            return
+        }
+        if let pid = place.profileID {
+            if workspace.connectedProfile?.id == pid {
+                workspace.navigateRemote(to: place.path)
+            } else if layout.secondRemoteProfile?.id == pid {
+                layout.navigateSecondRemote(to: place.path, workspace: workspace)
+            } else if var profile = workspace.profiles.first(where: { $0.id == pid }) {
+                if profile.trustedHostKey != nil || profile.protocolKind != .sftp {
+                    profile.initialPath = place.path
+                }
+                workspace.connectSaved(profile)
+            }
+        } else if workspace.connectedProfile != nil {
+            workspace.navigateRemote(to: place.path)
+        }
+    }
+
+    private func selectPaneSource(id: String) {
+        if side == .left {
+            if let source = LeftPaneSourceKind(rawValue: id) {
+                layout.leftPaneSource = source
+            }
+        } else if let source = RightPaneSourceKind(rawValue: id) {
+            layout.rightPaneSource = source
+            if source == .secondLocal {
+                layout.activateSecondLocal(showHidden: workspace.showHidden)
+            }
+        }
+    }
+
+    private func connectFromHeader(profile: ServerProfile) {
+        if side == .right && layout.rightPaneSource == .secondRemote {
+            layout.connectSecondRemoteSaved(profile, workspace: workspace)
+        } else {
+            if side == .right {
+                layout.rightPaneSource = .primaryRemote
+            }
+            workspace.connectSavedApplyingFolderLink(profile)
         }
     }
 
@@ -2376,7 +1912,7 @@ struct FilePaneView: View {
 
             Divider()
 
-            listTableView(entries: entries)
+            outlineListBrowserView
         }
     }
 
@@ -2393,25 +1929,6 @@ struct FilePaneView: View {
         }
     }
 
-    @TableRowBuilder<FileEntry>
-    private func tableRows(for entries: [FileEntry]) -> some TableRowContent<FileEntry> {
-        ForEach(entries) { entry in
-            if entry.isDirectory {
-                TableRow(entry)
-                    .itemProvider { workspace.dragProvider(for: entry, role: role, layout: layout) }
-                    .dropDestination(for: DroppedItem.self) { items in
-                        workspace.handleDrop(items, to: role, directory: entry.path, layout: layout)
-                    }
-            } else {
-                TableRow(entry)
-                    .itemProvider { workspace.dragProvider(for: entry, role: role, layout: layout) }
-                    .dropDestination(for: DroppedItem.self) { items in
-                        workspace.handleDrop(items, to: role, directory: nil, layout: layout)
-                    }
-            }
-        }
-    }
-
     private func activateEntry(_ entry: FileEntry) {
         workspace.activateEntry(entry, in: role, layout: layout)
     }
@@ -2423,33 +1940,6 @@ struct FilePaneView: View {
         case .secondLocal: layout.toggleSecondLocalSort(field)
         case .secondRemote: layout.toggleSecondRemoteSort(field)
         }
-    }
-
-    private func formattedDate(_ date: Date?) -> String {
-        guard let date else { return "—" }
-        return date.formatted(date: .numeric, time: .shortened)
-    }
-
-    private func formattedSize(_ entry: FileEntry) -> String {
-        if entry.isDirectory { return "—" }
-        return ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
-    }
-}
-
-// MARK: - Async POSIX Permissions Cell Label
-
-private struct FilePermissionsLabel: View {
-    let entry: FileEntry
-    let remote: Bool
-    @State private var modeText: String = "—"
-
-    var body: some View {
-        Text(modeText)
-            .font(.system(.caption, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .task(id: "\(entry.id):\(entry.permissions):\(entry.modified?.timeIntervalSince1970 ?? 0)") {
-                modeText = await BrowserMediaCache.shared.formattedPermissions(for: entry, remote: remote)
-            }
     }
 }
 

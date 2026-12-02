@@ -616,6 +616,13 @@ struct ViewOptionsPopover: View {
         self._v3Store = ObservedObject(wrappedValue: workspace.v3UIStore)
     }
 
+    private var targetSide: PaneSide {
+        if let role = v3Store.viewOptionsPaneRole {
+            return appearance.paneSide(for: role, layout: workspace.layout)
+        }
+        return workspace.focusedPaneSide
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -632,8 +639,8 @@ struct ViewOptionsPopover: View {
                 Picker(
                     L10n.tr("当前视图模式", "Active View Mode"),
                     selection: Binding(
-                        get: { appearance.displayMode },
-                        set: { appearance.applyDisplayMode($0, to: workspace) }
+                        get: { appearance.displayMode(for: targetSide) },
+                        set: { appearance.applyDisplayMode($0, for: targetSide, workspace: workspace) }
                     )
                 ) {
                     ForEach(BrowserDisplayMode.allCases) { mode in
@@ -688,6 +695,7 @@ struct ViewOptionsPopover: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Toggle(L10n.tr("在列表中显示权限列", "Show Permissions Column"), isOn: $appearance.showPermissionsColumn)
+                Toggle(L10n.tr("在列表中显示种类列", "Show Kind Column"), isOn: $appearance.showKindColumn)
                 Toggle(L10n.tr("显示隐藏文件", "Show Hidden Files"), isOn: $workspace.showHidden)
                 Toggle(L10n.tr("文件夹始终排在前面", "Keep Folders First"), isOn: $v3Store.foldersFirst)
             }

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import UserNotifications
 import AetherTransferCore
@@ -128,8 +129,16 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     @Published var clipboard: FileClipboardPayload?
     @Published var activeExternalEditSessions: [ExternalEditorSession] = []
     @Published var statusNotice: String?
+    @Published var connectionHistory: [ConnectionHistoryEntry] = []
+    @Published var discoveredLocalServers: [DiscoveredLocalServer] = []
+    let appearance = PaneAppearanceState()
+    let layout = PaneLayoutController()
     private let externalEditorManager = ExternalEditorManager()
     private var externalEditorWatchTask: Task<Void, Never>?
+    private let connectionHistoryStore = ConnectionHistoryStore()
+    private let bonjourDiscovery = BonjourServerDiscovery()
+    private var cancellables: Set<AnyCancellable> = []
+    private var needsConnectionHistoryRecord = false
 
     // Synchronized Browsing (Transmit Sync Navigation)
     @Published var isSyncBrowsingEnabled: Bool = false
@@ -343,6 +352,32 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         refreshLocal()
         _ = rulesAndTranscriptStore
 
+        appearance.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        layout.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        bonjourDiscovery.start { [weak self] servers in
+            Task { @MainActor in
+                self?.discoveredLocalServers = servers
+            }
+        }
+
+        let historyStore = connectionHistoryStore
+        let homeURL = FileManager.default.homeDirectoryForCurrentUser
+        Task { @MainActor [weak self] in
+            let loadedHistory = await historyStore.load()
+            self?.connectionHistory = loadedHistory
+            _ = await ResumeTransferStore().cleanupOrphanedZeroByteStagingFiles(in: homeURL)
+        }
+
         if autoCheckDefault {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -350,6 +385,95 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             }
         }
         startExternalEditorWatcher()
+    }
+
+    deinit {
+        bonjourDiscovery.stop()
+    }
+
+    // MARK: - Focused Pane & Display Mode Helpers
+
+    var activeLeftPaneRole: BrowserPaneRole {
+        (layout.leftPaneSource == .primaryRemote && connectedProfile != nil)
+            ? .primaryRemote
+            : .leftLocal
+    }
+
+    var activeRightPaneRole: BrowserPaneRole {
+        switch layout.rightPaneSource {
+        case .primaryRemote: return .primaryRemote
+        case .secondLocal: return .secondLocal
+        case .secondRemote: return .secondRemote
+        }
+    }
+
+    var focusedPaneSide: PaneSide {
+        switch layout.focusMode {
+        case .localOnly: return .left
+        case .remoteOnly: return .right
+        case .dualPane: return layout.activePaneSide
+        }
+    }
+
+    var focusedPaneRole: BrowserPaneRole {
+        focusedPaneSide == .left ? activeLeftPaneRole : activeRightPaneRole
+    }
+
+    var focusedPaneDisplayMode: BrowserDisplayMode {
+        appearance.displayMode(for: focusedPaneSide)
+    }
+
+    func setFocusedPaneDisplayMode(_ mode: BrowserDisplayMode) {
+        appearance.applyDisplayMode(mode, for: focusedPaneSide, workspace: self)
+        v3UIStore.displayMode = mode
+    }
+
+    func loadOutlineChildren(
+        for entry: FileEntry,
+        role: BrowserPaneRole,
+        layout: PaneLayoutController
+    ) async throws -> [FileEntry] {
+        guard entry.isDirectory else { return [] }
+        if !role.isRemote {
+            let includeHidden = showHidden
+            let targetURL = URL(fileURLWithPath: entry.path)
+            return try await Task.detached(priority: .userInitiated) {
+                try LocalFiles.list(targetURL, showHidden: includeHidden)
+            }.value
+        }
+        guard let activeClient = client(for: role, layout: layout) else {
+            throw TransferError.invalidConnection
+        }
+        return try await activeClient.list(entry.path)
+    }
+
+    func clearConnectionHistory() {
+        let historyStore = connectionHistoryStore
+        Task { @MainActor [weak self] in
+            try? await historyStore.clear()
+            self?.connectionHistory = []
+        }
+    }
+
+    private func recordConnectionHistory(for profile: ServerProfile, remotePath: String) {
+        let matchedId = profiles.contains(where: { $0.id == profile.id }) ? profile.id : nil
+        let entry = ConnectionHistoryEntry(
+            profileId: matchedId,
+            name: profile.name.isEmpty ? profile.host : profile.name,
+            host: profile.host,
+            port: profile.port,
+            username: profile.username,
+            protocolKind: profile.protocolKind,
+            remotePath: remotePath,
+            connectedAt: Date(),
+            colorTag: profile.colorTag.isEmpty ? nil : profile.colorTag
+        )
+        let historyStore = connectionHistoryStore
+        Task { @MainActor [weak self] in
+            try? await historyStore.record(entry)
+            let updated = await historyStore.load()
+            self?.connectionHistory = updated
+        }
     }
 
     // MARK: - In-App Auto-Updater Actions
@@ -556,6 +680,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         selectedServer = profile.id; remotePath = RemotePath.normalize(profile.initialPath)
         remoteHistory = NavigationHistory(initialPath: remotePath)
         remoteFiles = []; connecting = true
+        needsConnectionHistoryRecord = true
 
         let linkedLocal = profile.defaultLocalPath.trimmingCharacters(in: .whitespacesAndNewlines)
         if !linkedLocal.isEmpty {
@@ -589,6 +714,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             return
         }
         let previousProfile = connectedProfile
+        needsConnectionHistoryRecord = false
         browseTask?.cancel(); remoteGeneration = UUID(); connectedProfile = nil; remoteFiles = []
         remoteSelection = []; connecting = false; loadingRemote = false
         tabManager.clearActiveConnection(fallbackTitle: L10n.tr("本地工作区", "Local Workspace"))
@@ -694,6 +820,10 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                 let files = try await client.list(path)
                 guard generation == remoteGeneration else { return }
                 remoteFiles = files; remoteSelection = []
+                if needsConnectionHistoryRecord {
+                    needsConnectionHistoryRecord = false
+                    recordConnectionHistory(for: client.profile, remotePath: path)
+                }
                 rulesAndTranscriptStore.appendTranscript(
                     for: client.profile,
                     category: .response,
@@ -1070,12 +1200,13 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         guard let name = askName(title: L10n.tr("重命名", "Rename"), initial: entry.name) else { return }
         do {
             try RemotePath.validateName(name)
+            let parentDir = RemotePath.parent(entry.path)
             if remote, let client {
-                let destination = try RemotePath.join(remotePath, name)
+                let destination = try RemotePath.join(parentDir, name)
                 if remoteFiles.contains(where: { $0.path == destination }) { throw TransferError.conflict(name) }
                 Task { do { try await client.rename(entry.path, to: destination); refreshRemote() } catch { self.error = error.localizedDescription } }
             } else {
-                try FileManager.default.moveItem(at: URL(fileURLWithPath: entry.path), to: URL(fileURLWithPath: localPath).appendingPathComponent(name))
+                try FileManager.default.moveItem(at: URL(fileURLWithPath: entry.path), to: URL(fileURLWithPath: parentDir).appendingPathComponent(name))
                 refreshLocal()
             }
         } catch { self.error = error.localizedDescription }
