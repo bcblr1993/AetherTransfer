@@ -212,6 +212,81 @@ public struct ResumeTransferStore: Sendable {
             }
         }
     }
+
+    public func cleanupOrphanedZeroByteStagingFiles(in directory: URL) async -> Int {
+        (try? await ResumeIO.run {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: directory.path) else { return 0 }
+            try ResumeIO.checkDirectory(directory)
+
+            let activeIDs = activeRecordIDsSync()
+            let files = try fm.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+                options: []
+            )
+
+            let prefix = ".aethertransfer-resume-"
+            let suffix = ".part"
+            var deletedCount = 0
+
+            for file in files {
+                let name = file.lastPathComponent
+                guard name.hasPrefix(prefix),
+                      name.hasSuffix(suffix),
+                      name.count > prefix.count + suffix.count else {
+                    continue
+                }
+                let uuidStart = name.index(name.startIndex, offsetBy: prefix.count)
+                let uuidEnd = name.index(name.endIndex, offsetBy: -suffix.count)
+                guard let fileUUID = UUID(uuidString: String(name[uuidStart..<uuidEnd])),
+                      !activeIDs.contains(fileUUID) else {
+                    continue
+                }
+
+                var st = stat()
+                guard file.path.withCString({ lstat($0, &st) }) == 0,
+                      st.st_mode & S_IFMT == S_IFREG,
+                      st.st_size == 0 else {
+                    continue
+                }
+
+                if (try? fm.removeItem(at: file)) != nil {
+                    deletedCount += 1
+                }
+            }
+
+            return deletedCount
+        }) ?? 0
+    }
+
+    private func activeRecordIDsSync() -> Set<UUID> {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: directory.path),
+              (try? ResumeIO.checkDirectory(directory)) != nil,
+              let files = try? fm.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return []
+        }
+
+        var ids: Set<UUID> = []
+        let decoder = JSONDecoder()
+        for file in files where file.pathExtension == "json" {
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true,
+                  values.isSymbolicLink != true,
+                  let data = try? ResumeIO.readSmall(file),
+                  let record = try? decoder.decode(ResumeTransferRecord.self, from: data),
+                  (try? record.validate()) != nil else {
+                continue
+            }
+            ids.insert(record.id)
+        }
+        return ids
+    }
 }
 
 public enum ResumeIO {
@@ -443,17 +518,30 @@ public final class ResumableTransfer: @unchecked Sendable {
         try await store.save(currentRecord)
 
         if offset < expectedSize {
-            try await client.download(
-                record.remotePath,
-                to: destination,
-                overwrite: record.overwrite,
-                offset: offset > 0 ? offset : nil,
-                stagingURL: staging,
-                progress: { [weak self] p in
-                    self?.updateRetainedBytes(p.completed)
-                    progress(p)
+            do {
+                try await client.download(
+                    record.remotePath,
+                    to: destination,
+                    overwrite: record.overwrite,
+                    offset: offset > 0 ? offset : nil,
+                    stagingURL: staging,
+                    progress: { [weak self] p in
+                        self?.updateRetainedBytes(p.completed)
+                        progress(p)
+                    }
+                )
+            } catch {
+                if fm.fileExists(atPath: staging.path) {
+                    let size = (try? fm.attributesOfItem(atPath: staging.path)[.size] as? Int64) ?? 0
+                    if size == 0 {
+                        try? fm.removeItem(at: staging)
+                        if record.retainedBytes == 0 {
+                            try? await store.remove(record.id)
+                        }
+                    }
                 }
-            )
+                throw error
+            }
         } else if offset == expectedSize && fm.fileExists(atPath: staging.path) {
             try await LocalFileCommit.commit(staging, to: destination, overwrite: record.overwrite)
         }
