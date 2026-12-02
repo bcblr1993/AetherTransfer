@@ -1596,7 +1596,9 @@ struct FilePaneView: View {
         }
         .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
         .simultaneousGesture(TapGesture().onEnded {
-            layout.activePaneSide = side
+            if layout.activePaneSide != side {
+                layout.activePaneSide = side
+            }
         })
         .dropDestination(for: DroppedItem.self) { items, _ in
             workspace.handleDrop(items, to: role, directory: nil, layout: layout)
@@ -1738,7 +1740,9 @@ struct FilePaneView: View {
                 toggleSortForRole(field)
             },
             onFocusPane: {
-                layout.activePaneSide = side
+                if layout.activePaneSide != side {
+                    layout.activePaneSide = side
+                }
             },
             onActivate: { entry in
                 activateEntry(entry)

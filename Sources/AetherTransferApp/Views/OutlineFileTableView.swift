@@ -272,7 +272,9 @@ fileprivate final class AetherOutlineView: NSOutlineView {
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
         if accepted {
-            onFocusPane?()
+            DispatchQueue.main.async { [weak self] in
+                self?.onFocusPane?()
+            }
         }
         return accepted
     }
@@ -606,6 +608,9 @@ extension OutlineFileTableView {
         // MARK: - SwiftUI State Sync
 
         func applyInitialState(from view: OutlineFileTableView) {
+            isProgrammaticUpdate = true
+            defer { isProgrammaticUpdate = false }
+
             parent = view
             lastRootPath = view.rootPath
             lastShowHidden = view.showHidden
@@ -656,7 +661,9 @@ extension OutlineFileTableView {
                 lastSortAscending = view.sortAscending
                 lastFoldersFirst = view.foldersFirst
                 rebuildTreePreservingNodes(entries: view.entries)
+                isProgrammaticUpdate = true
                 outlineView?.reloadData()
+                isProgrammaticUpdate = false
                 applySelectionFromSwiftUI()
                 if columnsChanged, let ov = outlineView, ov.bounds.width > 0 {
                     ov.sizeToFit()
