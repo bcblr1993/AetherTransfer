@@ -106,18 +106,10 @@ struct ActivityQueueDrawer: View {
         .help(L10n.tr("上传完成后自动将文件 URL 复制到剪贴板", "Automatically copy remote file URL after upload completes"))
 
         Menu {
-            ForEach(TransferMode.allCases) { mode in
-                Button {
-                    workspace.setActiveTransferMode(mode)
-                } label: {
-                    HStack {
-                        Text(mode.localizedTitle)
-                        if v3Store.activeTransferMode == mode {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
+            TransferModeMenuContent(
+                activeMode: v3Store.activeTransferMode,
+                onSelect: { workspace.setActiveTransferMode($0) }
+            )
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "arrow.left.arrow.right.square")
@@ -133,13 +125,10 @@ struct ActivityQueueDrawer: View {
         .accessibilityLabel(L10n.tr("传输模式", "Transfer Mode"))
 
         Menu {
-            Button(L10n.tr("不限速", "Unlimited")) { workspace.setSpeedLimit(nil) }
-            Divider()
-            Button("500 KB/s") { workspace.setSpeedLimit(500 * 1024) }
-            Button("1 MB/s") { workspace.setSpeedLimit(1024 * 1024) }
-            Button("2 MB/s") { workspace.setSpeedLimit(2 * 1024 * 1024) }
-            Button("5 MB/s") { workspace.setSpeedLimit(5 * 1024 * 1024) }
-            Button("10 MB/s") { workspace.setSpeedLimit(10 * 1024 * 1024) }
+            SpeedLimitMenuContent(
+                currentLimit: workspace.speedLimit,
+                onSelect: { workspace.setSpeedLimit($0) }
+            )
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: workspace.speedLimit == nil ? "gauge.with.needle" : "gauge.with.needle.fill")
@@ -456,11 +445,302 @@ struct ActivityQueueDrawer: View {
     }
 }
 
+// MARK: - Titlebar Transfers Button & Popover (Transmit 5 Parity)
+
+struct TitlebarTransferButton: View {
+    @ObservedObject var workspace: Workspace
+    @State private var showPopover = false
+
+    private var activeCount: Int {
+        workspace.activeTransferCount
+    }
+
+    private var overallActiveProgress: Double {
+        let active = workspace.transferTasks.filter { $0.state == .inProgress || $0.state == .queued }
+        guard !active.isEmpty else { return 0 }
+        let knownTotals = active.reduce(Int64(0)) { $0 + max(0, $1.totalBytes) }
+        if knownTotals > 0 {
+            let completed = active.reduce(Int64(0)) { $0 + max(0, $1.completedBytes) }
+            return min(1, max(0, Double(completed) / Double(knownTotals)))
+        }
+        let progressSum = active.reduce(0.0) { $0 + min(1, max(0, $1.progress)) }
+        return min(1, max(0, progressSum / Double(active.count)))
+    }
+
+    var body: some View {
+        Button {
+            showPopover.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                ZStack {
+                    if activeCount > 0 {
+                        Circle()
+                            .stroke(Color.primary.opacity(0.18), lineWidth: 1.75)
+                        Circle()
+                            .trim(from: 0, to: max(0.05, overallActiveProgress))
+                            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: activeCount > 0 ? 10 : 13, weight: .medium))
+                        .symbolRenderingMode(.monochrome)
+                        .foregroundStyle(.primary)
+                }
+                .frame(width: activeCount > 0 ? 20 : 18, height: activeCount > 0 ? 20 : 18)
+
+                if activeCount > 0 {
+                    Text("\(activeCount)")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .help(L10n.tr("传输", "Transfers"))
+        .accessibilityLabel(L10n.tr("传输", "Transfers"))
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            TransfersPopoverView(workspace: workspace)
+        }
+    }
+}
+
+struct TransfersPopoverView: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var store: RulesAndTranscriptStore
+    @ObservedObject private var v3Store: TransmitV3UIStore
+    @Environment(\.dismiss) private var dismiss
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        self._store = ObservedObject(wrappedValue: workspace.rulesAndTranscriptStore)
+        self._v3Store = ObservedObject(wrappedValue: workspace.v3UIStore)
+    }
+
+    private var popoverTasks: [TransferTaskItem] {
+        let active = workspace.transferTasks.filter { $0.state == .inProgress || $0.state == .queued }
+        let finished = workspace.transferTasks
+            .filter { $0.state != .inProgress && $0.state != .queued }
+            .reversed()
+        return active + finished
+    }
+
+    private var hasCompletedTasks: Bool {
+        workspace.transferTasks.contains { $0.state == .completed }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            popoverHeader
+            Divider()
+            popoverBody
+        }
+        .frame(width: 390, height: 320)
+    }
+
+    private var popoverHeader: some View {
+        HStack(spacing: 8) {
+            Text(L10n.tr("传输", "Transfers"))
+                .font(.headline)
+
+            if workspace.activeTransferCount > 0 {
+                Text("\(workspace.activeTransferCount)")
+                    .font(.caption2.bold().monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.16)))
+                    .foregroundStyle(Color.accentColor)
+
+                Text(workspace.overallTransferSpeed)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                workspace.toggleQueuePause()
+            } label: {
+                Image(systemName: workspace.isQueuePaused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.borderless)
+            .disabled(workspace.activeTransferCount == 0 && !workspace.isQueuePaused)
+            .help(workspace.isQueuePaused ? L10n.tr("恢复传输队列", "Resume Queue") : L10n.tr("暂停传输队列", "Pause Queue"))
+            .accessibilityLabel(workspace.isQueuePaused ? L10n.tr("恢复传输队列", "Resume Queue") : L10n.tr("暂停传输队列", "Pause Queue"))
+
+            Button {
+                workspace.clearCompletedTransfers()
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!hasCompletedTasks)
+            .help(L10n.tr("清除已完成", "Clear Completed"))
+            .accessibilityLabel(L10n.tr("清除已完成", "Clear Completed"))
+
+            Menu {
+                Menu {
+                    SpeedLimitMenuContent(
+                        currentLimit: workspace.speedLimit,
+                        onSelect: { workspace.setSpeedLimit($0) }
+                    )
+                } label: {
+                    Label(
+                        L10n.tr("限速 (\(workspace.speedLimitText))", "Bandwidth Limit (\(workspace.speedLimitText))"),
+                        systemImage: workspace.speedLimit == nil ? "gauge.with.needle" : "gauge.with.needle.fill"
+                    )
+                }
+
+                Menu {
+                    TransferModeMenuContent(
+                        activeMode: v3Store.activeTransferMode,
+                        onSelect: { workspace.setActiveTransferMode($0) }
+                    )
+                } label: {
+                    Label(
+                        L10n.tr("传输模式 (\(v3Store.activeTransferMode.localizedTitle))", "Transfer Mode (\(v3Store.activeTransferMode.localizedTitle))"),
+                        systemImage: "arrow.left.arrow.right.square"
+                    )
+                }
+
+                Toggle(L10n.tr("上传后复制链接", "Copy URL After Upload"), isOn: $store.copyURLAfterUpload)
+
+                Divider()
+
+                Button {
+                    store.activeDrawerTab = .transcript
+                    store.isActivityDrawerVisible = true
+                    dismiss()
+                } label: {
+                    Label(L10n.tr("打开传输日志… (⇧⌘L)", "Open Transfer Transcript… (⇧⌘L)"), systemImage: "terminal")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 22, height: 22)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(L10n.tr("传输设置与日志", "Transfer Options & Transcript"))
+            .accessibilityLabel(L10n.tr("传输设置与日志", "Transfer Options & Transcript"))
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+    }
+
+    @ViewBuilder
+    private var popoverBody: some View {
+        let tasks = popoverTasks
+        if tasks.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "arrow.up.arrow.down.circle")
+                    .font(.system(size: 28))
+                    .foregroundStyle(.tertiary)
+                Text(L10n.tr("无传输活动", "No Transfers"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(tasks.enumerated()), id: \.element.id) { index, item in
+                        TransferQueueRow(
+                            item: item,
+                            resolvedURL: store.resolvedURLString(for: item),
+                            compact: true,
+                            onMoveToTop: { store.moveQueuedTransferToTop(item.id) },
+                            onCancel: { workspace.cancelTransfer(item.id) },
+                            onRetry: { workspace.retryTransfer(item.id) },
+                            onCopyURL: { store.copyUploadedURL(for: item) }
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+
+                        if index < tasks.count - 1 {
+                            Divider()
+                                .padding(.leading, 36)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+}
+
+// MARK: - Shared Transfer Menu Helpers
+
+private struct SpeedLimitMenuContent: View {
+    let currentLimit: Int64?
+    let onSelect: (Int64?) -> Void
+
+    private static let presets: [(title: String, bytes: Int64)] = [
+        ("500 KB/s", 500 * 1024),
+        ("1 MB/s", 1024 * 1024),
+        ("2 MB/s", 2 * 1024 * 1024),
+        ("5 MB/s", 5 * 1024 * 1024),
+        ("10 MB/s", 10 * 1024 * 1024),
+    ]
+
+    var body: some View {
+        Button {
+            onSelect(nil)
+        } label: {
+            rowLabel(L10n.tr("不限速", "Unlimited"), isSelected: currentLimit == nil)
+        }
+        Divider()
+        ForEach(Self.presets, id: \.bytes) { preset in
+            Button {
+                onSelect(preset.bytes)
+            } label: {
+                rowLabel(preset.title, isSelected: currentLimit == preset.bytes)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func rowLabel(_ title: String, isSelected: Bool) -> some View {
+        HStack {
+            Text(title)
+            if isSelected {
+                Image(systemName: "checkmark")
+            }
+        }
+    }
+}
+
+private struct TransferModeMenuContent: View {
+    let activeMode: TransferMode
+    let onSelect: (TransferMode) -> Void
+
+    var body: some View {
+        ForEach(TransferMode.allCases) { mode in
+            Button {
+                onSelect(mode)
+            } label: {
+                HStack {
+                    Text(mode.localizedTitle)
+                    if activeMode == mode {
+                        Image(systemName: "checkmark")
+                    }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Transfer Queue Row
 
 private struct TransferQueueRow: View {
     let item: TransferTaskItem
     let resolvedURL: String?
+    var compact: Bool = false
     let onMoveToTop: () -> Void
     let onCancel: () -> Void
     let onRetry: () -> Void
@@ -475,91 +755,53 @@ private struct TransferQueueRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: compact ? 8 : 10) {
             Image(systemName: item.direction == .upload ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                .font(compact ? .system(size: 14) : .body)
                 .foregroundStyle(item.direction == .upload ? Color.blue : Color.orange)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.name)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: compact ? 12.5 : 13, weight: .medium))
                     .lineLimit(1)
+                    .truncationMode(.middle)
 
                 if item.state == .inProgress {
-                    HStack(spacing: 8) {
-                        ProgressView(value: item.progress)
-                            .frame(maxWidth: 165)
-
-                        Text("\(Int((item.progress * 100).rounded()))%")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-
+                    if compact {
+                        compactProgressContent
+                    } else {
+                        drawerProgressContent
+                    }
+                } else if let err = item.error {
+                    Text(TranscriptRedactor.sanitize(err))
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                } else if compact {
+                    HStack(spacing: 6) {
+                        Text(item.state.localizedTitle)
+                            .font(.caption2)
+                            .foregroundStyle(stateColor)
                         if item.totalBytes > 0 {
-                            Text("\(L10n.formatByteCount(item.completedBytes)) / \(L10n.formatByteCount(item.totalBytes))")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-
-                        if item.speedBytesPerSec > 0 {
-                            Text(TransferQueueManager.formatSpeed(item.speedBytesPerSec))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-
-                        if let eta = effectiveETA {
-                            Text(L10n.tr("剩余 \(TransferQueueManager.formatETA(eta))", "ETA \(TransferQueueManager.formatETA(eta))"))
+                            Text(L10n.formatByteCount(item.totalBytes))
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
-
-                if let err = item.error {
-                    Text(TranscriptRedactor.sanitize(err))
-                        .font(.caption2)
-                        .foregroundStyle(.red)
-                        .lineLimit(1)
-                }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            Text(item.state.localizedTitle)
-                .font(.caption)
-                .foregroundStyle(stateColor)
-
-            if item.state == .queued {
-                Button(action: onMoveToTop) {
-                    Image(systemName: "arrow.up.to.line")
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.tr("移至队列顶部", "Move to Top"))
-                .accessibilityLabel(L10n.tr("移至队列顶部", "Move to Top"))
+            if !compact {
+                Text(item.state.localizedTitle)
+                    .font(.caption)
+                    .foregroundStyle(stateColor)
             }
 
-            if item.state == .inProgress || item.state == .queued {
-                Button(action: onCancel) {
-                    Image(systemName: "xmark.circle")
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.tr("取消传输", "Cancel Transfer"))
-                .accessibilityLabel(L10n.tr("取消传输", "Cancel Transfer"))
-            } else if item.state == .failed || item.state == .cancelled {
-                Button(action: onRetry) {
-                    Image(systemName: "arrow.clockwise.circle")
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.tr("重试传输", "Retry Transfer"))
-                .accessibilityLabel(L10n.tr("重试传输", "Retry Transfer"))
-            } else if item.state == .completed, item.direction == .upload, resolvedURL != nil {
-                Button(action: onCopyURL) {
-                    Image(systemName: "link")
-                }
-                .buttonStyle(.borderless)
-                .help(L10n.tr("复制文件链接", "Copy Uploaded URL"))
-                .accessibilityLabel(L10n.tr("复制文件链接", "Copy Uploaded URL"))
-            }
+            rowActionButtons
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, compact ? 0 : 2)
         .contextMenu {
             if item.state == .queued {
                 Button(L10n.tr("移至队列顶部", "Move to Top"), action: onMoveToTop)
@@ -573,6 +815,100 @@ private struct TransferQueueRow: View {
             if item.state == .completed, item.direction == .upload, resolvedURL != nil {
                 Button(L10n.tr("复制文件链接", "Copy Uploaded URL"), action: onCopyURL)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var drawerProgressContent: some View {
+        HStack(spacing: 8) {
+            ProgressView(value: item.progress)
+                .frame(maxWidth: 165)
+
+            Text("\(Int((item.progress * 100).rounded()))%")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+
+            if item.totalBytes > 0 {
+                Text("\(L10n.formatByteCount(item.completedBytes)) / \(L10n.formatByteCount(item.totalBytes))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            if item.speedBytesPerSec > 0 {
+                Text(TransferQueueManager.formatSpeed(item.speedBytesPerSec))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            if let eta = effectiveETA {
+                Text(L10n.tr("剩余 \(TransferQueueManager.formatETA(eta))", "ETA \(TransferQueueManager.formatETA(eta))"))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var compactProgressContent: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ProgressView(value: item.progress)
+                .progressViewStyle(.linear)
+
+            HStack(spacing: 6) {
+                if item.totalBytes > 0 {
+                    Text("\(L10n.formatByteCount(item.completedBytes)) / \(L10n.formatByteCount(item.totalBytes))")
+                } else {
+                    Text("\(Int((item.progress * 100).rounded()))%")
+                }
+
+                Spacer(minLength: 4)
+
+                if item.speedBytesPerSec > 0 {
+                    Text(TransferQueueManager.formatSpeed(item.speedBytesPerSec))
+                }
+
+                if let eta = effectiveETA {
+                    Text(TransferQueueManager.formatETA(eta))
+                }
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var rowActionButtons: some View {
+        if item.state == .queued && !compact {
+            Button(action: onMoveToTop) {
+                Image(systemName: "arrow.up.to.line")
+            }
+            .buttonStyle(.borderless)
+            .help(L10n.tr("移至队列顶部", "Move to Top"))
+            .accessibilityLabel(L10n.tr("移至队列顶部", "Move to Top"))
+        }
+
+        if item.state == .inProgress || item.state == .queued {
+            Button(action: onCancel) {
+                Image(systemName: "xmark.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(L10n.tr("取消传输", "Cancel Transfer"))
+            .accessibilityLabel(L10n.tr("取消传输", "Cancel Transfer"))
+        } else if item.state == .failed || item.state == .cancelled {
+            Button(action: onRetry) {
+                Image(systemName: "arrow.clockwise.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(L10n.tr("重试传输", "Retry Transfer"))
+            .accessibilityLabel(L10n.tr("重试传输", "Retry Transfer"))
+        } else if item.state == .completed, item.direction == .upload, resolvedURL != nil {
+            Button(action: onCopyURL) {
+                Image(systemName: "link")
+            }
+            .buttonStyle(.borderless)
+            .help(L10n.tr("复制文件链接", "Copy Uploaded URL"))
+            .accessibilityLabel(L10n.tr("复制文件链接", "Copy Uploaded URL"))
         }
     }
 
