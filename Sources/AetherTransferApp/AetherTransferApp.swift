@@ -1,8 +1,22 @@
+import AppKit
 import SwiftUI
 import AetherTransferCore
 
+@MainActor
+final class AetherAppDelegate: NSObject, NSApplicationDelegate {
+    var onDockOpenFiles: (([URL]) -> Void)?
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let fileURLs = urls.filter { $0.isFileURL }
+        guard !fileURLs.isEmpty else { return }
+        onDockOpenFiles?(fileURLs)
+    }
+}
+
 @main struct AetherTransferApp: App {
+    @NSApplicationDelegateAdaptor(AetherAppDelegate.self) private var appDelegate
     @StateObject private var workspace = Workspace()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         WindowGroup("AetherTransfer") {
@@ -10,6 +24,12 @@ import AetherTransferCore
                 .frame(minWidth: 1040, minHeight: 680)
                 .onOpenURL { url in
                     workspace.handleIncomingURL(url)
+                }
+                .onAppear {
+                    let ws = workspace
+                    appDelegate.onDockOpenFiles = { [weak ws] urls in
+                        ws?.handleDockSendURLs(urls)
+                    }
                 }
         }
         .handlesExternalEvents(matching: ["*"])
@@ -99,6 +119,22 @@ import AetherTransferCore
                 }
                 .keyboardShortcut("d", modifiers: [.command])
                 .disabled(workspace.selectedEntry == nil)
+
+                Button(L10n.tr("移动至…", "Move To…")) {
+                    workspace.requestMoveSelection()
+                }
+                .disabled(workspace.selectedEntry == nil)
+
+                Button(L10n.tr("在访达中显示", "Reveal in Finder")) {
+                    workspace.revealSelectedInFinder()
+                }
+                .keyboardShortcut("r", modifiers: [.command, .option])
+                .disabled(workspace.focusedPaneRole.isRemote)
+
+                Button(L10n.tr("使用默认应用打开", "Open with Default App")) {
+                    workspace.openSelectedWithDefaultApp()
+                }
+                .disabled(workspace.focusedPaneRole.isRemote || workspace.localSelection.isEmpty)
 
                 Divider()
 
@@ -224,6 +260,14 @@ import AetherTransferCore
                     )
                 )
                 .keyboardShortcut("/", modifiers: [.command])
+
+                Toggle(
+                    L10n.tr("显示活动栏", "Show Activity Bar"),
+                    isOn: Binding(
+                        get: { workspace.appearance.showActivityBar },
+                        set: { workspace.appearance.showActivityBar = $0 }
+                    )
+                )
 
                 Divider()
 
@@ -364,6 +408,11 @@ import AetherTransferCore
                 }
                 .disabled(workspace.connectedProfile == nil)
 
+                Button(L10n.tr("证书详细信息…", "Certificate Details…")) {
+                    workspace.showCertificateSheet = true
+                }
+                .disabled(workspace.connectedProfile == nil)
+
                 Button(L10n.tr("列举 S3 存储桶…", "Browse S3 Buckets…")) {
                     if let profile = workspace.connectedProfile, profile.protocolKind == .s3 {
                         workspace.browseS3Buckets(for: profile, credentials: workspace.loadCredentials(for: profile))
@@ -386,7 +435,25 @@ import AetherTransferCore
                     }
                 }
             }
+            CommandGroup(after: .windowList) {
+                Button(L10n.tr("显示传输窗口", "Show Transfers Window")) {
+                    openWindow(id: "transfers-window")
+                }
+                Button(L10n.tr("显示传输日志窗口", "Show Transcript Window")) {
+                    openWindow(id: "transcript-window")
+                }
+            }
         }
+
+        Window(L10n.tr("传输", "Transfers"), id: "transfers-window") {
+            TransfersWindowView(workspace: workspace)
+        }
+        .defaultSize(width: 620, height: 420)
+
+        Window(L10n.tr("传输日志", "Transcript"), id: "transcript-window") {
+            TranscriptWindowView(workspace: workspace)
+        }
+        .defaultSize(width: 720, height: 460)
 
         Settings {
             SettingsView(workspace: workspace)

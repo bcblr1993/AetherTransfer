@@ -509,6 +509,7 @@ struct TransfersPopoverView: View {
     @ObservedObject private var store: RulesAndTranscriptStore
     @ObservedObject private var v3Store: TransmitV3UIStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -582,6 +583,18 @@ struct TransfersPopoverView: View {
             .help(L10n.tr("清除已完成", "Clear Completed"))
             .accessibilityLabel(L10n.tr("清除已完成", "Clear Completed"))
 
+            Button {
+                openWindow(id: "transfers-window")
+                dismiss()
+            } label: {
+                Image(systemName: "macwindow.badge.plus")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.borderless)
+            .help(L10n.tr("在独立窗口中打开传输", "Open Transfers Window"))
+            .accessibilityLabel(L10n.tr("在独立窗口中打开传输", "Open Transfers Window"))
+
             Menu {
                 Menu {
                     SpeedLimitMenuContent(
@@ -617,6 +630,13 @@ struct TransfersPopoverView: View {
                     dismiss()
                 } label: {
                     Label(L10n.tr("打开传输日志… (⇧⌘L)", "Open Transfer Transcript… (⇧⌘L)"), systemImage: "terminal")
+                }
+
+                Button {
+                    openWindow(id: "transcript-window")
+                    dismiss()
+                } label: {
+                    Label(L10n.tr("在独立窗口中打开传输日志", "Open Transcript Window"), systemImage: "macwindow")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")

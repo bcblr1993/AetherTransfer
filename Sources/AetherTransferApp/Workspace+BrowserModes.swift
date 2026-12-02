@@ -101,6 +101,7 @@ enum PaneSide: Hashable, Sendable {
     private static let kindColumnKey = "com.aethernative.AetherTransfer.v4.showKindColumn"
     private static let placesBarKey = "com.aethernative.AetherTransfer.v4.showPlacesBar"
     private static let statusBarKey = "com.aethernative.AetherTransfer.v4.showStatusBar"
+    private static let activityBarKey = "com.aethernative.AetherTransfer.v5.showActivityBar"
 
     @Published var leftDisplayMode: BrowserDisplayMode = .list
     @Published var rightDisplayMode: BrowserDisplayMode = .list
@@ -143,6 +144,11 @@ enum PaneSide: Hashable, Sendable {
             UserDefaults.standard.set(showStatusBar, forKey: Self.statusBarKey)
         }
     }
+    @Published var showActivityBar: Bool {
+        didSet {
+            UserDefaults.standard.set(showActivityBar, forKey: Self.activityBarKey)
+        }
+    }
 
     init() {
         let defaults = UserDefaults.standard
@@ -152,6 +158,7 @@ enum PaneSide: Hashable, Sendable {
         self.showKindColumn = defaults.object(forKey: Self.kindColumnKey) as? Bool ?? false
         self.showPlacesBar = defaults.object(forKey: Self.placesBarKey) as? Bool ?? true
         self.showStatusBar = defaults.object(forKey: Self.statusBarKey) as? Bool ?? false
+        self.showActivityBar = defaults.object(forKey: Self.activityBarKey) as? Bool ?? false
     }
 
     func displayMode(for side: PaneSide) -> BrowserDisplayMode {

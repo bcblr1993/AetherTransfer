@@ -294,6 +294,15 @@ struct BrowserEntryContextMenu: View {
                 }
             }
 
+            if !role.isRemote {
+                Button(L10n.tr("使用默认应用打开", "Open with Default App")) {
+                    workspace.openWithDefaultApp([entry])
+                }
+                Button(L10n.tr("在访达中显示", "Reveal in Finder")) {
+                    workspace.revealInFinder([entry])
+                }
+            }
+
             Button(opposite.title) {
                 opposite.perform([entry])
             }
@@ -399,6 +408,10 @@ struct BrowserEntryContextMenu: View {
 
             Button(L10n.tr("重命名…", "Rename…")) {
                 workspace.renameEntry(entry, in: role, layout: layout)
+            }
+
+            Button(L10n.tr("移动至…", "Move To…")) {
+                workspace.requestMove([entry], in: role, currentDirectory: currentDirectory)
             }
 
             Button(L10n.tr("删除…", "Delete…"), role: .destructive) {
@@ -639,6 +652,11 @@ struct MainView: View {
                         .frame(height: 190)
                 }
 
+                if appearance.showActivityBar {
+                    Divider()
+                    ActivityBarView(workspace: workspace)
+                }
+
                 if appearance.showStatusBar {
                     Divider()
                     StatusBarView(workspace: workspace, layout: layout)
@@ -723,6 +741,20 @@ struct MainView: View {
         }
         .sheet(isPresented: $v3Store.showImportServersSheet) {
             ImportServersSheet(workspace: workspace)
+        }
+        .sheet(isPresented: $workspace.showMoveSheet) {
+            MoveItemsSheet(
+                workspace: workspace,
+                layout: layout,
+                entries: workspace.moveSheetEntries,
+                role: workspace.moveSheetRole,
+                initialDirectory: workspace.moveSheetCurrentDirectory
+            )
+        }
+        .sheet(isPresented: $workspace.showCertificateSheet) {
+            if let profile = workspace.connectedProfile {
+                CertificateDetailsSheet(profile: profile)
+            }
         }
         .sheet(item: $v3Store.mfaChallengeProfile) { profile in
             MFAPromptSheet(workspace: workspace, profile: profile)
@@ -1678,9 +1710,18 @@ struct FilePaneView: View {
             onRename: { entry in
                 workspace.renameEntry(entry, in: role, layout: layout)
             },
+            onMove: { entries in
+                workspace.requestMove(entries, in: role, currentDirectory: path)
+            },
             onDuplicate: { entry in
                 workspace.duplicateItem(entry, remote: role == .primaryRemote)
             },
+            onRevealInFinder: !remote ? { entries in
+                workspace.revealInFinder(entries)
+            } : nil,
+            onOpenWithDefaultApp: !remote ? { entries in
+                workspace.openWithDefaultApp(entries)
+            } : nil,
             onCopyPath: { entry in
                 if role == .leftLocal || role == .primaryRemote {
                     workspace.copyPathOrURL(entry, remote: role == .primaryRemote, asURL: false)
@@ -2168,61 +2209,88 @@ struct StatusBarView: View {
         }
     }
 
-    var body: some View {
-        HStack {
-            if let server = workspace.connectedProfile {
-                HStack(spacing: 6) {
-                    Circle().fill(Color.green).frame(width: 8, height: 8)
-                    Text("\(server.protocolKind.title) · \(server.name.isEmpty ? server.host : server.name)")
-                }
-            } else {
-                HStack(spacing: 6) {
-                    Circle().fill(Color.secondary).frame(width: 8, height: 8)
-                    Text(L10n.tr("未连接", "Disconnected"))
-                }
-            }
+    private var leftSelectedBytes: Int64 {
+        workspace.localFiles
+            .filter { workspace.localSelection.contains($0.id) && !$0.isDirectory }
+            .reduce(0) { $0 + $1.size }
+    }
 
-            if layout.rightPaneSource == .secondRemote, let second = layout.secondRemoteProfile {
-                Text("⇄")
-                    .foregroundStyle(.tertiary)
-                HStack(spacing: 5) {
-                    Circle().fill(Color.blue).frame(width: 7, height: 7)
-                    Text("\(second.protocolKind.title) · \(second.name.isEmpty ? second.host : second.name)")
-                }
-            } else if layout.rightPaneSource == .secondLocal {
-                Text("·").foregroundStyle(.tertiary)
-                Text(L10n.tr("右侧本地双栏模式", "Dual Local Mode"))
-            }
-
-            Spacer()
-
-            if let notice = workspace.statusNotice {
-                Text("✨ \(notice)")
-                    .foregroundStyle(Color.accentColor)
-                    .fontWeight(.medium)
-                Text("·").foregroundStyle(.tertiary)
-            }
-
-            if !workspace.activeExternalEditSessions.isEmpty {
-                Text(L10n.tr("外部监听: \(workspace.activeExternalEditSessions.count)",
-                             "Live Edit: \(workspace.activeExternalEditSessions.count)"))
-                    .foregroundStyle(.orange)
-                Text("·").foregroundStyle(.tertiary)
-            }
-
-            Text("v\(AutoUpdater.currentAppVersion())")
-                .foregroundStyle(.tertiary)
-
-            Text("·")
-                .foregroundStyle(.tertiary)
-
-            Text(L10n.tr("\(workspace.localFiles.count) 个本地项目 · \(rightCount) 个右侧项目",
-                         "\(workspace.localFiles.count) left · \(rightCount) right"))
+    private var rightSelectedCount: Int {
+        switch layout.rightPaneSource {
+        case .primaryRemote: return workspace.remoteSelection.count
+        case .secondLocal: return layout.secondLocalSelection.count
+        case .secondRemote: return layout.secondRemoteSelection.count
         }
-        .font(.caption)
+    }
+
+    private var rightSelectedBytes: Int64 {
+        let entries: [FileEntry]
+        let sel: Set<String>
+        switch layout.rightPaneSource {
+        case .primaryRemote:
+            entries = workspace.remoteFiles
+            sel = workspace.remoteSelection
+        case .secondLocal:
+            entries = layout.secondLocalFiles
+            sel = layout.secondLocalSelection
+        case .secondRemote:
+            entries = layout.secondRemoteFiles
+            sel = layout.secondRemoteSelection
+        }
+        return entries.filter { sel.contains($0.id) && !$0.isDirectory }.reduce(0) { $0 + $1.size }
+    }
+
+    private func paneSummary(count: Int, selectedCount: Int, selectedBytes: Int64) -> String {
+        if selectedCount > 0 {
+            let sizeText = L10n.formatByteCount(selectedBytes)
+            return L10n.tr(
+                "\(count) 项，已选 \(selectedCount) 项 (\(sizeText))",
+                "\(count) items, \(selectedCount) selected (\(sizeText))"
+            )
+        }
+        return L10n.tr("\(count) 项", "\(count) items")
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text(paneSummary(
+                    count: workspace.localFiles.count,
+                    selectedCount: workspace.localSelection.count,
+                    selectedBytes: leftSelectedBytes
+                ))
+                Spacer(minLength: 4)
+                if let notice = workspace.statusNotice {
+                    Text(notice)
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Divider()
+
+            HStack(spacing: 6) {
+                if let server = workspace.connectedProfile, layout.rightPaneSource == .primaryRemote {
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
+                    Text(server.name.isEmpty ? server.host : server.name)
+                        .lineLimit(1)
+                    Text("·").foregroundStyle(.tertiary)
+                }
+                Text(paneSummary(
+                    count: rightCount,
+                    selectedCount: rightSelectedCount,
+                    selectedBytes: rightSelectedBytes
+                ))
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.system(size: 11))
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial)
+        .frame(height: 22)
+        .background(.bar)
     }
 }

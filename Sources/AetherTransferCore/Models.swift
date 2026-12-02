@@ -84,6 +84,52 @@ public enum DoubleClickAction: String, Codable, CaseIterable, Identifiable, Send
     }
 }
 
+public enum ServerIconPreset: String, CaseIterable, Identifiable, Sendable {
+    case defaultRack = ""
+    case globe = "globe"
+    case desktop = "desktopcomputer"
+    case laptop = "laptopcomputer"
+    case shield = "lock.shield.fill"
+    case lightning = "bolt.fill"
+    case heart = "heart.fill"
+    case archive = "archivebox.fill"
+    case photo = "photo.fill"
+    case video = "film.fill"
+    case audio = "music.note"
+    case document = "doc.fill"
+    case cloud = "cloud.fill"
+    case drive = "externaldrive.fill"
+    case terminal = "terminal.fill"
+    case code = "chevron.left.forwardslash.chevron.right"
+
+    public var id: String { rawValue }
+
+    public var symbolName: String {
+        rawValue.isEmpty ? "server.rack" : rawValue
+    }
+
+    public var localizedTitle: String {
+        switch self {
+        case .defaultRack: return L10n.tr("默认服务器", "Default Server")
+        case .globe: return L10n.tr("地球", "Globe")
+        case .desktop: return L10n.tr("桌面电脑", "Desktop")
+        case .laptop: return L10n.tr("笔记本", "MacBook")
+        case .shield: return L10n.tr("安全锁定", "Lock Shield")
+        case .lightning: return L10n.tr("闪电", "Lightning")
+        case .heart: return L10n.tr("收藏心形", "Heart")
+        case .archive: return L10n.tr("归档", "Archive")
+        case .photo: return L10n.tr("照片", "Photos")
+        case .video: return L10n.tr("视频", "Video")
+        case .audio: return L10n.tr("音频", "Audio")
+        case .document: return L10n.tr("文档", "Documents")
+        case .cloud: return L10n.tr("云端", "Cloud")
+        case .drive: return L10n.tr("磁盘", "Disk")
+        case .terminal: return L10n.tr("终端", "Terminal")
+        case .code: return L10n.tr("代码", "Code")
+        }
+    }
+}
+
 public struct ServerProfile: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var name: String
@@ -120,6 +166,8 @@ public struct ServerProfile: Identifiable, Codable, Hashable, Sendable {
     public var s3MFASerial: String
     public var s3STSEndpoint: String
     public var defaultTransferMode: TransferMode
+    public var iconName: String
+    public var useDockSend: Bool
 
     public init(id: UUID = UUID(), name: String = "", group: String = "", host: String = "", port: Int? = nil,
                 username: String = "", protocolKind: TransferProtocol = .sftp, initialPath: String = "/",
@@ -134,7 +182,9 @@ public struct ServerProfile: Identifiable, Codable, Hashable, Sendable {
                 ftpPassiveMode: Bool = true, connectTimeoutSeconds: Int = 15,
                 s3IAMRoleARN: String = "", s3STSExternalID: String = "",
                 s3MFASerial: String = "", s3STSEndpoint: String = "",
-                defaultTransferMode: TransferMode = .automatic) {
+                defaultTransferMode: TransferMode = .automatic,
+                iconName: String = "",
+                useDockSend: Bool = false) {
         self.id = id; self.name = name; self.group = group; self.host = host; self.port = port ?? protocolKind.defaultPort
         self.username = username; self.protocolKind = protocolKind; self.initialPath = initialPath
         self.privateKeyPath = privateKeyPath; self.trustedHostKey = trustedHostKey
@@ -152,6 +202,8 @@ public struct ServerProfile: Identifiable, Codable, Hashable, Sendable {
         self.s3MFASerial = s3MFASerial
         self.s3STSEndpoint = s3STSEndpoint
         self.defaultTransferMode = defaultTransferMode
+        self.iconName = iconName
+        self.useDockSend = useDockSend
     }
 
     enum CodingKeys: String, CodingKey {
@@ -162,7 +214,7 @@ public struct ServerProfile: Identifiable, Codable, Hashable, Sendable {
         case swiftAuthURL, swiftContainer, swiftTenantOrProject, preserveModificationDate
         case ftpPassiveMode, connectTimeoutSeconds
         case s3IAMRoleARN, s3STSExternalID, s3MFASerial, s3STSEndpoint
-        case defaultTransferMode
+        case defaultTransferMode, iconName, useDockSend
     }
 
     public init(from decoder: Decoder) throws {
@@ -203,6 +255,8 @@ public struct ServerProfile: Identifiable, Codable, Hashable, Sendable {
         s3MFASerial = try c.decodeIfPresent(String.self, forKey: .s3MFASerial) ?? ""
         s3STSEndpoint = try c.decodeIfPresent(String.self, forKey: .s3STSEndpoint) ?? ""
         defaultTransferMode = try c.decodeIfPresent(TransferMode.self, forKey: .defaultTransferMode) ?? .automatic
+        iconName = try c.decodeIfPresent(String.self, forKey: .iconName) ?? ""
+        useDockSend = try c.decodeIfPresent(Bool.self, forKey: .useDockSend) ?? false
     }
 
     private var resolvedHost: String {

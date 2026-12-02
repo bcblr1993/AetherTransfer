@@ -68,13 +68,42 @@ struct TitlebarTabStripView: View {
     }
 
     private func tabDisplayTitle(for tab: TabSession) -> String {
-        if tab.connectedProfileId != nil {
+        let serverTitle: String? = {
+            guard tab.connectedProfileId != nil else { return nil }
             if let name = tab.connectedProfileName, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return name
             }
             return tab.title
+        }()
+
+        let folderTitle: String = {
+            let path = tab.connectedProfileId != nil ? tab.remotePath : tab.localPath
+            let normalized = RemotePath.normalize(path)
+            if normalized == "/" { return "/" }
+            let last = (normalized as NSString).lastPathComponent
+            return last.isEmpty ? normalized : last
+        }()
+
+        switch workspace.tabTitleStyle {
+        case .server:
+            return serverTitle ?? L10n.tr("服务器", "Servers")
+        case .folder:
+            return folderTitle
+        case .serverAndFolder:
+            if let serverTitle {
+                return "\(serverTitle) — \(folderTitle)"
+            }
+            return folderTitle
         }
-        return L10n.tr("服务器", "Servers")
+    }
+
+    private func tabSymbolName(for tab: TabSession) -> String {
+        if let pid = tab.connectedProfileId,
+           let profile = workspace.profiles.first(where: { $0.id == pid }),
+           !profile.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return profile.iconName
+        }
+        return tab.connectedProfileId != nil ? "globe" : "server.rack"
     }
 
     @ViewBuilder
@@ -84,7 +113,7 @@ struct TitlebarTabStripView: View {
         let isHovered = hoveredTabId == tab.id
 
         HStack(spacing: 5) {
-            Image(systemName: tab.connectedProfileId != nil ? "globe" : "server.rack")
+            Image(systemName: tabSymbolName(for: tab))
                 .font(.system(size: 10.5, weight: .medium))
                 .symbolRenderingMode(.monochrome)
                 .foregroundStyle(isActive ? Color.primary : Color.secondary)
@@ -113,7 +142,7 @@ struct TitlebarTabStripView: View {
         }
         .padding(.horizontal, 9)
         .frame(height: 24)
-        .frame(maxWidth: 165)
+        .frame(maxWidth: 185)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isActive ? Color.primary.opacity(0.13) : (isHovered ? Color.primary.opacity(0.06) : Color.clear))
@@ -132,6 +161,23 @@ struct TitlebarTabStripView: View {
         }
         .onTapGesture {
             workspace.selectTab(tab.id)
+        }
+        .contextMenu {
+            Button(L10n.tr("新建标签页 (⌘T)", "New Tab (⌘T)")) {
+                workspace.addNewTab()
+            }
+            Button(L10n.tr("复制标签页", "Duplicate Tab")) {
+                workspace.duplicateTab(tab.id)
+            }
+            Divider()
+            Button(L10n.tr("关闭标签页 (⌘W)", "Close Tab (⌘W)")) {
+                workspace.closeTab(tab.id)
+            }
+            .disabled(!canClose)
+            Button(L10n.tr("关闭其他标签页", "Close Other Tabs")) {
+                workspace.closeOtherTabs(keeping: tab.id)
+            }
+            .disabled(!canClose)
         }
     }
 }
@@ -250,12 +296,25 @@ private struct TitlebarActionMenuButton: View {
                 Label(L10n.tr("新建空文件… (⌥⌘N)", "New Empty File… (⌥⌘N)"), systemImage: "doc.badge.plus")
             }
 
+            Button {
+                workspace.requestMoveSelection()
+            } label: {
+                Label(L10n.tr("移动所选项目…", "Move Selection…"), systemImage: "folder.badge.gearshape")
+            }
+
             Divider()
 
             Button {
                 v3Store.showRawCommandSheet = true
             } label: {
                 Label(L10n.tr("发送原始命令…", "Send Raw Command…"), systemImage: "apple.terminal")
+            }
+            .disabled(workspace.connectedProfile == nil)
+
+            Button {
+                workspace.showCertificateSheet = true
+            } label: {
+                Label(L10n.tr("证书详细信息…", "Certificate Details…"), systemImage: "lock.shield")
             }
             .disabled(workspace.connectedProfile == nil)
 

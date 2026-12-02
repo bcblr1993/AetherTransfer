@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0] - 2026-12-02
+
+- feat(conflicts): add Transmit 5 2x2 granular `TransferConflictMatrix` (`FileConflictPolicy` including `.resume`/`.keepBoth`, `FolderConflictPolicy` including `.merge`, and `continueAfterError` queue error policy) in `ConflictPolicy.swift` and Settings -> Transfers.
+- feat(security): add `CertificateInspector` and `CertificateDetailsSheet` (`Server -> Certificate Details…`) for non-blocking TLS certificate chain & SHA-256 fingerprint inspection and SFTP pinned SSH host key inspection.
+- feat(tabs-dock): add `TabTitleStyle` (`Server` / `Folder` / `Server & Folder`) setting, tab context menu (`Duplicate Tab`, `Close Other Tabs`), bookmark `Open in New Tab`, custom `ServerIconPreset` icons, DockSend (`useDockSend` + `AetherAppDelegate` Dock drop handling), Launchpad `Arrange By` sorting, and inline connecting overlay with `Cancel`.
+- feat(files-windows): add `Move To…` (`MoveItemsSheet`), local `Reveal in Finder (⌥⌘R)` & `Open with Default App`, slim 24pt `ActivityBarView` (`View -> Show Activity Bar`), split Transmit `StatusBarView` with item/selected byte totals, and detached `TransfersWindowView` & `TranscriptWindowView`.
+- test(core): add `TransmitV5CoreTests` covering conflict matrix decisions, backwards-compatible `ServerProfile` icon/DockSend decoding, `TabSessionManager` tab duplication/close-others, and `CertificateInspector` SFTP/FTP checks.
+
 ## [0.4.0] - 2026-12-02
 
 - feat(ui): redesign workspace to Transmit 5 zero-sidebar dual-pane chrome (`TitlebarChromeView`) with a 38pt unified compact titlebar (`.unifiedCompact`), integrated `TitlebarTabStripView`, and four monochrome trailing glyphs (`⇅` Transfers, `⚙️` Actions, `ⓘ` Inspector, `🔍` collapsible Search).
