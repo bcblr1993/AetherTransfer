@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0] - 2026-12-02
+
+- feat(icon): adopt Option C Glacier Light 1024x1024 transparent RGBA continuous-squircle app icon (`website_content/apps/aethertransfer/media/icon.png` -> `AppIcon.icns`).
+- feat(network): add `NetworkProxyConfig` (`HTTP`, `HTTPS`, `SOCKS4`, `SOCKS5`, `SOCKS5h` remote DNS, bypass host list, Keychain `ProxyCredentialStore` in `com.aethertransfer.proxy`) and TCP Keep-Alive (`CURLOPT_TCP_KEEPALIVE`, `CURLOPT_TCP_KEEPIDLE`, `CURLOPT_TCP_KEEPINTVL`) wired into `CTransfer` libcurl transfers and `URLSession`-based cloud clients (`ProxyURLSessionFactory` / `RemoteClient.urlSession()`).
+- feat(cloud): add glob-based `CloudHeaderRule`, `CloudHeaderRuleStore`, and `CloudHeaderSanitizer` (RFC 9110 header name checks, CR/LF/NUL stripping, forbidden auth/signing/transport header blocking) wired into `S3Client`, `B2Client`, `AzureBlobClient`, and `SwiftStorageClient` uploads.
+- feat(diff): add off-main-thread `FileDiffEngine` and `FileCompareSheet` (`⌥⌘=`, Compare with Opposite Pane or 2 selected files) with 2 MB size cap, line-by-line text diff, unified patch export, and binary SHA-256 fallback, cleaning temporary downloaded remote files automatically.
+- feat(finder-actions): add local Finder Tags display and editing (`Tags >`), `Open With >` (`NSWorkspace.shared.urlsForApplications(toOpen:)` + `Other…`), native `Share…` (`NSSharingServicePicker`), and `Network & Cloud` settings tab with default `ftp://` / `sftp://` client registration.
+- test(core): add `NetworkProxyTests` and `TransmitV6CoreTests` covering proxy/keep-alive wiring, Keychain credential storage, header sanitization, line/binary file diffing, and v0.6 settings integration.
+
 ## [0.5.0] - 2026-12-02
 
 - feat(conflicts): add Transmit 5 2x2 granular `TransferConflictMatrix` (`FileConflictPolicy` including `.resume`/`.keepBoth`, `FolderConflictPolicy` including `.merge`, and `continueAfterError` queue error policy) in `ConflictPolicy.swift` and Settings -> Transfers.

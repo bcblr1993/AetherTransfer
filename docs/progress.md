@@ -98,3 +98,13 @@
   - `./scripts/test_protocols.sh`：21 项真实本地回环集成测试全部通过（0 失败）。
   - `swift build -c release -Xswiftc -warnings-as-errors`：0 错误、0 警告。
   - 运行态检查：`1280×820` 主窗口正常上屏，统一日志中 SwiftUI runtime-issue / AutoLayout / 缺失符号 / TableView 手势告警均为 0，退出无残留进程。
+
+2026-12-02：完成 v0.6.0 Option C 图标重塑与 Transmit 5 进阶功能对齐开发及全量门禁验证：
+- Option C Glacier Light 图标：`website_content/apps/aethertransfer/media/icon.png` 升级为 1024×1024 透明 RGBA 连续圆角矩形（`squircle` + 柔光投影），并由 `scripts/create_icon.swift` 统一生成应用 `AppIcon.icns`。
+- 全局网络代理、TCP Keep-Alive 与默认 URL 处理：`NetworkProxyConfig`（HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5h 远程 DNS、绕过主机列表、Keychain `ProxyCredentialStore`）与 TCP Keep-Alive（`CURLOPT_TCP_KEEPALIVE` / `CURLOPT_TCP_KEEPIDLE` / `CURLOPT_TCP_KEEPINTVL`）统一接入 `CTransfer`（libcurl）及 `URLSession` 云客户端（`ProxyURLSessionFactory` / `RemoteClient.urlSession()`），错误日志严格脱敏；「设置 → 网络与云端」新增一键设为系统默认 `ftp://` / `sftp://` 客户端。
+- 规则化云存储上传请求头：`CloudHeaderRule` / `CloudHeaderRuleStore` / `CloudHeaderSanitizer` 按路径或文件名 Glob 模式向 S3 / R2 / MinIO、Backblaze B2、Azure Blob、OpenStack Swift 上传附加自定义 HTTP 头，校验 RFC 9110 字段名并拦截 `Authorization`、`Host`、`Content-Length`、`X-Amz-*`、`X-Auth-Token` 等敏感签名/传输头与 CR/LF/NUL 注入。
+- 非阻塞文件对比与访达原生动作：`FileDiffEngine` 与 `FileCompareSheet`（`⌥⌘=`）在后台线程对比双栏或同窗格文件（2 MB 上限、逐行差异、Unified Patch 导出、二进制 SHA-256 校验对比并自动清理远程临时文件）；支持本地访达标签圆点渲染与编辑（`Tags >`）、`Open With >`（含 `Other…`）与原生 `Share…`（`NSSharingServicePicker`）。
+- 门禁与验证（2026-12-02）：
+  - `./scripts/test_core.sh`：169 项执行（XCTest 82 项执行、61 项通过、21 项隔离协议夹具跳过、0 失败；Swift Testing 4 个 Suite 87 项全部通过、0 失败）。
+  - `./scripts/test_protocols.sh`：21 项真实本地回环集成测试全部通过（0 失败）。
+  - `swift build -c release -Xswiftc -warnings-as-errors`：0 错误、0 警告；临时打包 `.app` 实机运行检查 `1280×820` 窗口正常、统一日志零运行时告警、无残留进程。
