@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.1] - 2026-12-03
+
+- fix(updater): launch replacement `.app` with `--replacing-pid` and automatically terminate prior or stale peer instances in `AetherAppDelegate.applicationDidFinishLaunching` via `AutoUpdater.parseReplacingPID` and `AutoUpdater.shouldTerminatePeerInstance` so in-app updates keep exactly one running instance.
+- feat(icon): refine high-fill frameless Option 1 3D shuttle icon (`website_content/apps/aethertransfer/media/icon.png`) for balanced macOS Dock visual weight.
+- fix(ftp): harden FTP/FTPS uploads with `CURLOPT_FTP_SKIP_PASV_IP`, 30s `CURLOPT_FTP_RESPONSE_TIMEOUT`, `INFILESIZE_LARGE` suppression for ASCII and resumed uploads, automatic `EPSV` -> `PASV` fallback (`at_set_ftp_use_epsv`), and direct `STOR` fallback when `.part` staging or rename fails.
+- feat(credentials): add `RevealableSecureField` password reveal toggle across server bookmark, quick connect, second pane, and network proxy editors.
+- feat(launchpad): add right-click `复制连接信息` / `Copy Connection Info` and `复制连接信息（含密码）` / `Copy Connection Info (with Password)` via `ServerConnectionShareFormatter`.
+- test(core,protocols): add `FTPUploadResilienceTests`, `ServerShareFormatterTests`, and expanded `AutoUpdaterTests` & `ProtocolIntegrationTests`.
+
 ## [0.7.0] - 2026-12-03
 
 - feat(icon): adopt Option 1 3D isometric space shuttle 1024x1024 transparent RGBA continuous-squircle app icon (`website_content/apps/aethertransfer/media/icon.png` -> `AppIcon.icns`).

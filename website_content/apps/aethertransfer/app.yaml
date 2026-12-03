@@ -1,5 +1,5 @@
 name: AetherTransfer
-version: "0.7.0"
+version: "0.7.1"
 order: 9
 repo: https://github.com/bcblr1993/AetherTransfer
 icon: ./media/icon.png
@@ -23,8 +23,8 @@ cardStats:
   - value: "本机 / Local"
     label: { zh: Keychain 凭据 · 脱敏日志 · 无追踪, en: "Keychain · Redacted Logs · No Tracking" }
 notice:
-  zh: "0.7.0 升级 Option 1 3D 航天飞机圆角图标、修复应用内更新原子替换卡住问题并补全 Transmit 5 核心工作流：新增本地/远程递归搜索（⇧⌘F）、16 种语言语法高亮代码编辑器与跳至行（⌘L）、独立多窗口工作区（⌘N）、忽略规则直接传输、浏览器预览（⌥⌘B）与 Web URL 映射、一键添加到常用位置（⌥⌘P）、目录同步预设、aethertransfer:// 自动化 URL、服务器副本与启动行为设置。"
-  en: "Version 0.7.0 introduces the Option 1 3D Shuttle squircle icon, fixes the in-app AutoUpdater atomic-swap hang, and completes Transmit 5 core parity: recursive local/remote search (⇧⌘F), a 16-language syntax-highlighted code editor with line numbers and Go to Line (⌘L), multi-window workspaces (⌘N), Transfer Without Rules, Preview in Browser (⌥⌘B) / Copy Web URL, Add Folder to Places (⌥⌘P), Sync Presets, aethertransfer:// automation URLs, Duplicate Server, and Startup Behavior settings."
+  zh: "0.7.1 新增单实例更新重启（--replacing-pid 自动终止旧进程）、优化高填充 3D 航天飞机 Dock 图标、增强 FTP/FTPS 上传兼容性（跳过 PASV 内网 IP、EPSV->PASV 回退、ASCII/续传大小修复与直传 STOR 回退），并在连接与代理编辑器新增密码显隐切换与服务器右键复制连接信息。"
+  en: "Version 0.7.1 adds single-instance update relaunch (--replacing-pid prior-instance termination), refines the high-fill 3D Shuttle Dock icon, hardens FTP/FTPS uploads (skip PASV IP, EPSV->PASV retry, ASCII/resume size fix, direct STOR fallback), adds password reveal toggles across connection/proxy editors, and adds right-click Copy Connection Info."
 hero:
   eyebrow: { zh: 文件传输 · 原生 Mac, en: File transfer · Native Mac }
   title: { zh: "文件两端，\n尽在掌握。", en: "Two sides.\nOne clear workspace." }
@@ -42,13 +42,13 @@ features:
     - kicker: { zh: 协议与控制台, en: Protocols & Console }
       title: { zh: "传统服务器、云对象存储与原始命令", en: "Servers, cloud storage, and raw command console" }
       body:
-        zh: 支持 SFTP、FTP（Active/Passive 与 ASCII/Binary/Auto）、隐式与显式 FTPS (AUTH TLS)、WebDAV / HTTPS、Amazon S3（含服务商预设、ListBuckets 与 AWS STS AssumeRole + MFA）/ Cloudflare R2 / MinIO、Backblaze B2、Azure Blob 与 OpenStack Swift，并内置脱敏的 Raw FTP/SFTP 命令控制台。
-        en: Supports SFTP, FTP (Active/Passive and ASCII/Binary/Auto), Implicit and Explicit FTPS (AUTH TLS), WebDAV / HTTPS, Amazon S3 (provider presets, ListBuckets, and AWS STS AssumeRole + MFA) / Cloudflare R2 / MinIO, Backblaze B2, Azure Blob, and OpenStack Swift, plus a sanitized Raw FTP/SFTP Command Console.
+        zh: 支持 SFTP、FTP（Active/Passive、EPSV->PASV 回退、直传 STOR 回退与 ASCII/Binary/Auto）、隐式与显式 FTPS (AUTH TLS)、WebDAV / HTTPS、Amazon S3（含服务商预设、ListBuckets 与 AWS STS AssumeRole + MFA）/ Cloudflare R2 / MinIO、Backblaze B2、Azure Blob 与 OpenStack Swift，并内置脱敏的 Raw FTP/SFTP 命令控制台。
+        en: Supports SFTP, FTP (Active/Passive, EPSV->PASV retry, direct STOR fallback, and ASCII/Binary/Auto), Implicit and Explicit FTPS (AUTH TLS), WebDAV / HTTPS, Amazon S3 (provider presets, ListBuckets, and AWS STS AssumeRole + MFA) / Cloudflare R2 / MinIO, Backblaze B2, Azure Blob, and OpenStack Swift, plus a sanitized Raw FTP/SFTP Command Console.
     - kicker: { zh: "浏览与视图", en: "Browse & Views" }
       title: { zh: "多窗口双栏、NSOutlineView 树形浏览与递归搜索", en: "Multi-window panes, NSOutlineView tree, and recursive search" }
       body:
-        zh: 移除常驻侧边栏，支持独立多窗口工作区（⌘N / 标签页移至新窗口）与启动行为设置；采用 38pt 统一标题栏标签页与 Places 快捷栏（⌥⌘P 一键收藏文件夹），提供原生 NSOutlineView 三列树形列表（访达标签圆点、打开方式、原生共享与浏览器预览 ⌥⌘B）、级联 Miller 分栏、缩略图网格与画廊预览及本地/远程递归文件搜索（⇧⌘F）。高密度 Server Outline 集成颜色标签、服务器副本、文件夹关联、Bonjour 局域网发现、非秘密连接历史与多客户端书签导入。
-        en: Drops the permanent sidebar for multi-window workspaces (⌘N / Move Tab to New Window), customizable Startup Behavior, a 38pt unified titlebar tab strip, and a compact Places bar (⌥⌘P Add to Places), pairing a native NSOutlineView 3-column tree (Finder Tags, Open With, Share…, Preview in Browser ⌥⌘B) with Miller Columns, Thumbnail Grid, Gallery Split views, and local/remote Recursive Search (⇧⌘F). The Server Outline adds color tags, Duplicate Server, Folder Linking, Bonjour LAN discovery, secret-free Connection History, and multi-client bookmark importers.
+        zh: 移除常驻侧边栏，支持独立多窗口工作区（⌘N / 标签页移至新窗口）与启动行为设置；采用 38pt 统一标题栏标签页与 Places 快捷栏（⌥⌘P 一键收藏文件夹），提供原生 NSOutlineView 三列树形列表（访达标签圆点、打开方式、原生共享与浏览器预览 ⌥⌘B）、级联 Miller 分栏、缩略图网格与画廊预览及本地/远程递归文件搜索（⇧⌘F）。高密度 Server Outline 集成颜色标签、服务器副本、密码明文切换、右键复制连接信息、文件夹关联、Bonjour 局域网发现、非秘密连接历史与多客户端书签导入。
+        en: Drops the permanent sidebar for multi-window workspaces (⌘N / Move Tab to New Window), customizable Startup Behavior, a 38pt unified titlebar tab strip, and a compact Places bar (⌥⌘P Add to Places), pairing a native NSOutlineView 3-column tree (Finder Tags, Open With, Share…, Preview in Browser ⌥⌘B) with Miller Columns, Thumbnail Grid, Gallery Split views, and local/remote Recursive Search (⇧⌘F). The Server Outline adds color tags, Duplicate Server, password reveal toggles, right-click Copy Connection Info, Folder Linking, Bonjour LAN discovery, secret-free Connection History, and multi-client bookmark importers.
     - kicker: { zh: "传输与日志", en: "Transfer & Log" }
       title: { zh: "Transfers 弹出面板、2×2 冲突矩阵与网络代理", en: "Transfers popover, 2×2 conflict matrix, and network proxy" }
       body:

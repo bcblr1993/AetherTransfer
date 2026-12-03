@@ -2,6 +2,17 @@
 
 依据：本机 Transmit 协议菜单与 Panic 官方功能/协议文档（2026-10-07）。目标是等价的文件传输工作流，使用自己的品牌、代码与原生 macOS 26 Liquid Glass 设计。
 
+## 已完成对齐（v0.7.1 用户体验与传输稳定性修复）
+
+- **单实例更新重启闭环（`AutoUpdater.swift` / `AetherTransferApp.swift`）**：
+  - `AutoUpdater.generateRelaunchScript` 在重启目标应用时传入 `--replacing-pid "$PID"`；`AetherAppDelegate.applicationDidFinishLaunching` 结合 `AutoUpdater.parseReplacingPID` 与 `AutoUpdater.shouldTerminatePeerInstance` 自动终止旧版或缺失包的同 bundle 进程并前置新实例，确保更新后仅存单个运行实例。
+- **高填充无框 Option 1 3D 航天飞机图标（`website_content/apps/aethertransfer/media/icon.png`）**：
+  - 进一步优化无框 3D 航天飞机主体的高填充比例与阴影平衡，对齐 macOS Dock 原生应用视觉权重。
+- **FTP/FTPS 上传兼容性增强（`CTransfer.c` / `RemoteClient.swift` / `ResumableTransfer.swift`）**：
+  - `CTransfer` 启用 `CURLOPT_FTP_SKIP_PASV_IP` 与 30 秒 `CURLOPT_FTP_RESPONSE_TIMEOUT`，并在 ASCII 模式与断点续传上传时避免误传本地 `CURLOPT_INFILESIZE_LARGE`；`RemoteClient` 支持 `EPSV` 失败自动回退 `PASV`（`at_set_ftp_use_epsv`），并在 `.part` 暂存或重命名失败时自动回退直接 `STOR` 上传。
+- **密码显隐切换与连接信息复制（`ServersLaunchpadView.swift` / `BrowserPaneViews.swift` / `TransmitV6SheetsView.swift` / `ServerConnectionShareFormatter.swift`）**：
+  - 新增 `RevealableSecureField` 明文显隐切换控件，覆盖服务器书签、快速连接、第二窗格连接与网络代理编辑器中的所有密码/口令/Token 字段；服务器右键菜单新增「复制连接信息」与「复制连接信息（含密码）」（`ServerConnectionShareFormatter`）。
+
 ## 已完成对齐（v0.7.0 Option 1 航天飞机图标、更新器修复与 Transmit 5 核心对等）
 
 - **Option 1 3D 航天飞机连续圆角应用图标**：
@@ -121,7 +132,8 @@
 6. Transmit 5 原生工作流深度补全：2×2 上传/下载冲突矩阵（含 Resume/Merge）、`CertificateInspector` TLS/SSH 指纹检查、DockSend 与自定义图标、标签页复制/命名样式、`Move To…`/访达显示、`24pt` 活动栏与独立传输/日志窗口。（已完成 `v0.5.0`）
 7. Option C Glacier Light 图标、全局网络代理与 TCP Keep-Alive、规则化云上传请求头、非阻塞文件对比（`⌥⌘=`）、本地访达标签、`Open With`、`Share…` 与默认 FTP/SFTP 客户端设置。（已完成 `v0.6.0`）
 8. Option 1 3D 航天飞机图标、应用内更新原子替换修复、本地/远程递归搜索（`⇧⌘F`）、语法高亮代码编辑器（行号与 `⌘L` 跳至行）、多窗口工作区（`⌘N`）、忽略规则传输、浏览器预览（`⌥⌘B`）/ Web URL、同步预设与 `aethertransfer://` 自动化 URL、服务器副本及启动行为设置。（已完成 `v0.7.0`）
-9. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
+9. 用户体验与 FTP 传输稳定性修复：单实例更新重启（`--replacing-pid`）、高填充 Option 1 3D 航天飞机图标优化、FTP/FTPS 上传兼容性增强（`SKIP_PASV_IP` / `EPSV->PASV` / ASCII 与续传大小修复 / `STOR` 回退）、密码显隐切换与右键复制连接信息。（已完成 `v0.7.1`）
+10. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
 
 参考：
 - https://help.panic.com/transmit/transmit5/features/
