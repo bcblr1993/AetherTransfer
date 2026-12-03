@@ -572,6 +572,9 @@ public final class ResumableTransfer: @unchecked Sendable {
         // Check remote staging
         let remoteParent = RemotePath.parent(record.remotePath)
         let remoteListing = try await client.list(remoteParent)
+        if !record.overwrite, remoteListing.contains(where: { $0.path == record.remotePath || $0.name == record.name }) {
+            throw TransferError.conflict(record.name)
+        }
         let stagingName = URL(fileURLWithPath: stagingRemotePath).lastPathComponent
         var offset: Int64 = 0
         if let stagingEntry = remoteListing.first(where: { $0.name == stagingName }) {
@@ -593,6 +596,7 @@ public final class ResumableTransfer: @unchecked Sendable {
                 overwrite: record.overwrite,
                 offset: offset > 0 ? offset : nil,
                 stagingRemotePath: stagingRemotePath,
+                skipConflictCheck: true,
                 progress: { [weak self] p in
                     self?.updateRetainedBytes(p.completed)
                     progress(p)

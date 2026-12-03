@@ -564,6 +564,62 @@ public enum AutoUpdater {
         }
     }
 
+    /// Parses `--replacing-pid <pid>` or `--replacing-pid=<pid>` from process arguments.
+    public static func parseReplacingPID(from arguments: [String] = CommandLine.arguments) -> Int32? {
+        for index in arguments.indices {
+            let arg = arguments[index]
+            if arg == "--replacing-pid" {
+                let nextIndex = arguments.index(after: index)
+                guard nextIndex < arguments.endIndex,
+                      let pid = Int32(arguments[nextIndex].trimmingCharacters(in: .whitespacesAndNewlines)),
+                      pid > 0 else {
+                    continue
+                }
+                return pid
+            }
+            if arg.hasPrefix("--replacing-pid=") {
+                let rawValue = String(arg.dropFirst("--replacing-pid=".count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if let pid = Int32(rawValue), pid > 0 {
+                    return pid
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Returns `true` when another running instance of the app should be terminated in favor of the current process.
+    public static func shouldTerminatePeerInstance(
+        peerPID: Int32,
+        selfPID: Int32,
+        replacingPID: Int32?,
+        peerBundleExists: Bool,
+        peerVersion: String?,
+        selfVersion: String?,
+        peerBuild: String?,
+        selfBuild: String?
+    ) -> Bool {
+        guard peerPID != selfPID, peerPID > 0 else { return false }
+        if let replacingPID, replacingPID == peerPID { return true }
+        if !peerBundleExists { return true }
+
+        if let peerSemVer = peerVersion.flatMap({ SemanticVersion(parsing: $0) }),
+           let selfSemVer = selfVersion.flatMap({ SemanticVersion(parsing: $0) }) {
+            if peerSemVer < selfSemVer { return true }
+            if peerSemVer > selfSemVer { return false }
+        }
+
+        if let pBuild = peerBuild?.trimmingCharacters(in: .whitespacesAndNewlines), !pBuild.isEmpty,
+           let sBuild = selfBuild?.trimmingCharacters(in: .whitespacesAndNewlines), !sBuild.isEmpty {
+            if let pNum = Int64(pBuild), let sNum = Int64(sBuild) {
+                return pNum < sNum
+            }
+            return pBuild.localizedStandardCompare(sBuild) == .orderedAscending
+        }
+
+        return false
+    }
+
     /// Generates an atomic shell script that waits for the running process to exit, stages onto the target filesystem with `ditto`, swaps the `.app` bundle, cleans up artifacts, and optionally relaunches.
     public static func generateRelaunchScript(
         stagedAppURL: URL,
@@ -595,7 +651,7 @@ public enum AutoUpdater {
         let scriptPathEscaped = ShellEscape.singleQuoted(scriptPath?.path ?? "")
         let logPathEscaped = ShellEscape.singleQuoted(logPath?.path ?? "")
         let maxAttempts = max(1, waitTimeoutTenths)
-        let openCmd = relaunch ? "/usr/bin/open -n \(targetEscaped)" : ":"
+        let openCmd = relaunch ? "/usr/bin/open \(targetEscaped) --args --replacing-pid \"$PID\"" : ":"
 
         return """
         #!/bin/sh

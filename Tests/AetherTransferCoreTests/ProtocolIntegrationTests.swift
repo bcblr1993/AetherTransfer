@@ -1109,4 +1109,169 @@ private final class FixtureTLSDelegate: NSObject, URLSessionDelegate, URLSession
 
         try await remote.remove(remotePath, directory: false)
     }
+
+    // MARK: - v0.7.1 FTP Resilience & Resumable .gz/.md Tests
+
+    func testResumableUploadFTPBinaryGzAndASCIIMarkdownWithSpacesAndChinese() async throws {
+        let port = try envPort("AT_FTP_PORT")
+        let profile = ServerProfile(
+            host: "127.0.0.1",
+            port: port,
+            username: "fixture",
+            protocolKind: .ftp,
+            defaultTransferMode: .automatic
+        )
+        let creds = Credentials(password: "fixture-only")
+        let remote = RemoteClient(profile: profile, credentials: creds)
+        let asciiClient = RemoteClient(profile: profile, credentials: creds, transferMode: .ascii)
+
+        let folder = try makeTempDir("aether-ftp-gz-md")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ResumeTransferStore(directory: folder.appendingPathComponent("journal"))
+
+        let remoteDir = "/ftp-resumable-\(UUID().uuidString) 空格"
+        try await remote.mkdir(remoteDir)
+
+        // 1. Binary .gz with Chinese + space filename via ResumableTransfer
+        let gzName = "归档 压缩包.gz"
+        let gzLocal = folder.appendingPathComponent(gzName)
+        let gzPayload = Data([0x1F, 0x8B, 0x08, 0x00, 0x0A, 0x0D, 0x0A]) + makeDeterministicData(size: 96 * 1024 + 17, seed: 53)
+        try gzPayload.write(to: gzLocal)
+        let gzRemote = try RemotePath.join(remoteDir, gzName)
+
+        let gzTask = try ResumableTransfer(
+            direction: .upload,
+            local: gzLocal,
+            remote: gzRemote,
+            profile: profile,
+            overwrite: false,
+            store: store
+        )
+        try await gzTask.run(client: remote)
+
+        let gzDownload = folder.appendingPathComponent("downloaded.gz")
+        try await remote.download(gzRemote, to: gzDownload, overwrite: true)
+        XCTAssertEqual(try Data(contentsOf: gzDownload), gzPayload)
+
+        // 2. ASCII .md with Chinese + space filename via ResumableTransfer (automatic mode -> ASCII)
+        let mdName = "说明 文档.md"
+        let mdLocal = folder.appendingPathComponent(mdName)
+        let mdText = (1...60).map { "# 章节 \($0)\n这是第 \($0) 行正文 containing spaces & LF.\n" }.joined()
+        try Data(mdText.utf8).write(to: mdLocal)
+        let mdRemote = try RemotePath.join(remoteDir, mdName)
+
+        let mdTask = try ResumableTransfer(
+            direction: .upload,
+            local: mdLocal,
+            remote: mdRemote,
+            profile: profile,
+            overwrite: false,
+            store: store
+        )
+        try await mdTask.run(client: remote)
+
+        // Conflict check in ResumableTransfer must reject duplicate upload when overwrite == false
+        let duplicateTask = try ResumableTransfer(
+            direction: .upload,
+            local: mdLocal,
+            remote: mdRemote,
+            profile: profile,
+            overwrite: false,
+            store: store
+        )
+        do {
+            try await duplicateTask.run(client: remote)
+            XCTFail("Duplicate ResumableTransfer upload with overwrite=false must throw conflict")
+        } catch TransferError.conflict {
+        }
+
+        let mdDownload = folder.appendingPathComponent("downloaded.md")
+        try await asciiClient.download(mdRemote, to: mdDownload, overwrite: true)
+        XCTAssertEqual(try String(contentsOf: mdDownload, encoding: .utf8), mdText)
+        let remainingRecords = try await store.records()
+        XCTAssertTrue(remainingRecords.isEmpty)
+
+        try await remote.remove(gzRemote, directory: false)
+        try await remote.remove(mdRemote, directory: false)
+        try await remote.remove(remoteDir, directory: true)
+    }
+
+    func testFTPEPSVResetAndDotfileFallbackToPASVDirectSTORAndCancellationCleanup() async throws {
+        let folder = try makeTempDir("aether-ftp-mock-fallback")
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        // 1. EPSV reset -> automatic 250ms retry with PASV (staged .part + RNFR/RNTO succeeds)
+        do {
+            let server = LoopbackMockFTPServer(config: .init(epsvBehavior: .resetControlSocket))
+            try server.start()
+            defer { server.stop() }
+
+            let payload = makeDeterministicData(size: 32 * 1024 + 9, seed: 11)
+            let localFile = folder.appendingPathComponent("epsv-reset.bin")
+            try payload.write(to: localFile)
+
+            let profile = ServerProfile(host: "127.0.0.1", port: server.port, username: "fixture", protocolKind: .ftp)
+            let client = RemoteClient(profile: profile, credentials: Credentials(password: "fixture"))
+            try await client.upload(localFile, to: "/epsv-reset.bin", overwrite: false)
+
+            XCTAssertEqual(server.fileData(named: "epsv-reset.bin"), payload)
+            let cmds = server.recordedCommands()
+            XCTAssertTrue(cmds.contains("EPSV"))
+            XCTAssertTrue(cmds.contains("PASV"))
+        }
+
+        // 2. EPSV reset + .part STOR reset -> cleanup .part, wait 200ms, direct STOR fallback with PASV
+        do {
+            let server = LoopbackMockFTPServer(config: .init(
+                epsvBehavior: .resetControlSocket,
+                failDotfileSTORWithReset: true
+            ))
+            try server.start()
+            defer { server.stop() }
+
+            let payload = makeDeterministicData(size: 40 * 1024 + 5, seed: 19)
+            let localFile = folder.appendingPathComponent("direct-fallback.bin")
+            try payload.write(to: localFile)
+
+            let profile = ServerProfile(host: "127.0.0.1", port: server.port, username: "fixture", protocolKind: .ftp)
+            let client = RemoteClient(profile: profile, credentials: Credentials(password: "fixture"))
+            try await client.upload(localFile, to: "/direct-fallback.bin", overwrite: false)
+
+            XCTAssertEqual(server.fileData(named: "direct-fallback.bin"), payload)
+            XCTAssertEqual(server.allFileNames(), ["direct-fallback.bin"])
+        }
+
+        // 3. Cancellation during direct STOR fallback must delete incomplete non-preexisting remote file
+        do {
+            let server = LoopbackMockFTPServer(config: .init(
+                epsvBehavior: .accept,
+                failDotfileSTORWith550: true,
+                directSTORChunkDelayMicroseconds: 30_000
+            ))
+            try server.start()
+            defer { server.stop() }
+
+            let payload = makeDeterministicData(size: 128 * 1024, seed: 29)
+            let localFile = folder.appendingPathComponent("cancel-direct.bin")
+            try payload.write(to: localFile)
+
+            let profile = ServerProfile(host: "127.0.0.1", port: server.port, username: "fixture", protocolKind: .ftp)
+            let client = RemoteClient(profile: profile, credentials: Credentials(password: "fixture"))
+
+            let uploadTask = Task {
+                try await client.upload(localFile, to: "/cancel-direct.bin", overwrite: false)
+            }
+            try await Task.sleep(for: .milliseconds(350))
+            uploadTask.cancel()
+
+            do {
+                try await uploadTask.value
+                XCTFail("Cancelled direct fallback upload must throw CancellationError")
+            } catch is CancellationError {
+            }
+
+            XCTAssertNil(server.fileData(named: "cancel-direct.bin"), "Cancelled direct fallback must not leave incomplete file on server")
+            XCTAssertTrue(server.recordedDeletedPaths().contains("cancel-direct.bin"))
+        }
+    }
 }

@@ -24,6 +24,7 @@ struct ATRequest {
     int64_t expected_total;
     int window;
     int is_sftp;
+    int ascii_mode;
 };
 static pthread_once_t initialized = PTHREAD_ONCE_INIT;
 static void initialize(void) { curl_global_init(CURL_GLOBAL_DEFAULT); }
@@ -95,7 +96,7 @@ ATRequest *at_create(const char *url, const char *user, const char *password,
     curl_easy_setopt(r->curl, CURLOPT_PROTOCOLS_STR, "ftp,ftps,sftp");
     curl_easy_setopt(r->curl, CURLOPT_PROXY, "");
     curl_easy_setopt(r->curl, CURLOPT_FILETIME, 1L);
-    if (strncmp(url, "sftp:", 5) == 0) {
+    if (url && strncmp(url, "sftp:", 5) == 0) {
         r->is_sftp = 1;
         curl_easy_setopt(r->curl, CURLOPT_SSH_HOSTKEYFUNCTION, hostkey);
         curl_easy_setopt(r->curl, CURLOPT_SSH_HOSTKEYDATA, r);
@@ -104,6 +105,9 @@ ATRequest *at_create(const char *url, const char *user, const char *password,
             curl_easy_setopt(r->curl, CURLOPT_KEYPASSWD, passphrase);
             curl_easy_setopt(r->curl, CURLOPT_SSH_AUTH_TYPES, CURLSSH_AUTH_PUBLICKEY);
         } else curl_easy_setopt(r->curl, CURLOPT_SSH_AUTH_TYPES, CURLSSH_AUTH_PASSWORD);
+    } else if (url && (strncmp(url, "ftp:", 4) == 0 || strncmp(url, "ftps:", 5) == 0)) {
+        curl_easy_setopt(r->curl, CURLOPT_FTP_SKIP_PASV_IP, 1L);
+        curl_easy_setopt(r->curl, CURLOPT_FTP_RESPONSE_TIMEOUT, 30L);
     }
     return r;
 }
@@ -156,11 +160,16 @@ int at_set_ftps_explicit(ATRequest *r, int enabled) {
 }
 int at_set_ascii_mode(ATRequest *r, int enabled) {
     if (!r) return CURLE_BAD_FUNCTION_ARGUMENT;
+    r->ascii_mode = enabled ? 1 : 0;
     return curl_easy_setopt(r->curl, CURLOPT_TRANSFERTEXT, enabled ? 1L : 0L);
 }
 int at_set_ftp_active(ATRequest *r, int enabled) {
     if (!r) return CURLE_BAD_FUNCTION_ARGUMENT;
     return curl_easy_setopt(r->curl, CURLOPT_FTPPORT, enabled ? "-" : NULL);
+}
+int at_set_ftp_use_epsv(ATRequest *r, int enabled) {
+    if (!r) return CURLE_BAD_FUNCTION_ARGUMENT;
+    return curl_easy_setopt(r->curl, CURLOPT_FTP_USE_EPSV, enabled ? 1L : 0L);
 }
 int at_set_connect_timeout(ATRequest *r, int seconds) {
     if (!r) return CURLE_BAD_FUNCTION_ARGUMENT;
@@ -297,7 +306,12 @@ int at_perform(ATRequest *r, int mode, const char *local, const char *commands, 
             curl_easy_setopt(r->curl, CURLOPT_READDATA, f);
             curl_easy_setopt(r->curl, CURLOPT_SEEKFUNCTION, seek_upload);
             curl_easy_setopt(r->curl, CURLOPT_SEEKDATA, (void *)f);
-            curl_easy_setopt(r->curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)st.st_size);
+            // When CURLOPT_RESUME_FROM_LARGE is set, libcurl internally subtracts offset from
+            // CURLOPT_INFILESIZE_LARGE; keep st.st_size for binary uploads and omit for ASCII
+            // mode where LF->CRLF translation alters the wire byte count.
+            if (!r->ascii_mode) {
+                curl_easy_setopt(r->curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)st.st_size);
+            }
             curl_easy_setopt(r->curl, CURLOPT_WRITEFUNCTION, collect);
             curl_easy_setopt(r->curl, CURLOPT_WRITEDATA, r);
         }

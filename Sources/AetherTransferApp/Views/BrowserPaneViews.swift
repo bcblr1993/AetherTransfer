@@ -1351,7 +1351,7 @@ private struct SecondRemotePasswordSheet: View {
             Text("\(profile.username)@\(profile.host)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            SecureField(L10n.tr("密码", "Password"), text: $password)
+            RevealableSecureField(title: L10n.tr("密码", "Password"), text: $password)
                 .textFieldStyle(.roundedBorder)
             Toggle(L10n.tr("保存到钥匙串", "Remember in Keychain"), isOn: $remember)
             HStack {

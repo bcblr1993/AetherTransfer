@@ -342,6 +342,8 @@ struct ServersLaunchpadView: View {
     @State private var showNewGroupPopover = false
     @State private var newGroupName = ""
     @State private var deletingProfile: ServerProfile?
+    @State private var copyFeedbackMessage: String?
+    @State private var copyFeedbackToken = 0
 
     @FocusState private var isOutlineFocused: Bool
     @FocusState private var isSearchFieldFocused: Bool
@@ -503,6 +505,24 @@ struct ServersLaunchpadView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if let copyFeedbackMessage {
+                Label(copyFeedbackMessage, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
+                    )
+                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                    .padding(.bottom, 36)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: copyFeedbackMessage)
         .background {
             Button("") {
                 guard activeTab == .favorites else { return }
@@ -1184,6 +1204,12 @@ struct ServersLaunchpadView: View {
             NSPasteboard.general.setString(url.absoluteString, forType: .string)
             workspace?.flashNotice(L10n.tr("已复制自动化连接 URL", "Copied automation URL"))
         }
+        Button(L10n.tr("复制连接信息", "Copy Connection Info")) {
+            copyConnectionInfo(for: profile, includePassword: false)
+        }
+        Button(L10n.tr("复制连接信息（含密码）", "Copy Connection Info (with Password)")) {
+            copyConnectionInfo(for: profile, includePassword: true)
+        }
 
         Menu(L10n.tr("颜色标签", "Color Tag")) {
             let currentTag = ServerColorTag(tagString: profile.colorTag)
@@ -1532,6 +1558,52 @@ struct ServersLaunchpadView: View {
         workspace?.duplicateServer(profile)
     }
 
+    private func copyConnectionInfo(for profile: ServerProfile, includePassword: Bool) {
+        let secret: String?
+        if includePassword {
+            let creds = workspace?.loadCredentials(for: profile)
+                ?? (try? CredentialStore.loadCredentials(id: profile.id))
+                ?? Credentials()
+            if profile.protocolKind == .azureBlob && profile.azureUseSAS && !creds.sessionToken.isEmpty {
+                secret = creds.sessionToken
+            } else if !creds.password.isEmpty {
+                secret = creds.password
+            } else if profile.protocolKind == .sftp && !creds.passphrase.isEmpty {
+                secret = creds.passphrase
+            } else {
+                secret = nil
+            }
+        } else {
+            secret = nil
+        }
+
+        let formatted = ServerConnectionShareFormatter.format(profile, password: secret)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(formatted, forType: .string)
+
+        let feedback: String
+        if includePassword {
+            if let secret, !secret.isEmpty {
+                feedback = L10n.tr("已复制连接信息（含密码）", "Copied connection info (with password)")
+            } else {
+                feedback = L10n.tr("已复制连接信息（钥匙串中无保存的密码）", "Copied connection info (no saved password in Keychain)")
+            }
+        } else {
+            feedback = L10n.tr("已复制连接信息", "Copied connection info")
+        }
+
+        workspace?.flashNotice(feedback)
+        copyFeedbackToken += 1
+        let token = copyFeedbackToken
+        copyFeedbackMessage = feedback
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.2))
+            if copyFeedbackToken == token {
+                copyFeedbackMessage = nil
+            }
+        }
+    }
+
     private func exportDroplet(_ profile: ServerProfile) {
         if let workspace {
             workspace.saveBookmarkAsDroplet(profile)
@@ -1746,6 +1818,42 @@ private struct BoundBucketSheetModifier: ViewModifier {
     }
 }
 
+// MARK: - Revealable Secure Field
+
+struct RevealableSecureField: View {
+    let title: String
+    @Binding var text: String
+    var prompt: Text? = nil
+
+    @State private var isRevealed = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if isRevealed {
+                TextField(title, text: $text, prompt: prompt)
+                    .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
+                    .autocorrectionDisabled()
+            } else {
+                SecureField(title, text: $text, prompt: prompt)
+            }
+
+            Button {
+                isRevealed.toggle()
+            } label: {
+                Image(systemName: isRevealed ? "eye.slash" : "eye")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help(isRevealed ? L10n.tr("隐藏密码", "Hide Password") : L10n.tr("显示密码", "Show Password"))
+            .accessibilityLabel(isRevealed ? L10n.tr("隐藏密码", "Hide Password") : L10n.tr("显示密码", "Show Password"))
+        }
+    }
+}
+
 // MARK: - Shared Protocol Fields Form Section (Used by Quick Connect & Bookmark Editor)
 
 private struct ProtocolConnectionFieldsView: View {
@@ -1846,7 +1954,7 @@ private struct ProtocolConnectionFieldsView: View {
             TextField(L10n.tr("Endpoint 终端节点", "Custom Endpoint (Optional)"), text: $profile.host, prompt: Text(L10n.tr("留空默认 AWS S3，或填 R2 / MinIO 域名", "s3.amazonaws.com or <id>.r2.cloudflarestorage.com")))
             TextField(L10n.tr("端口号", "Port"), value: $profile.port, format: .number.grouping(.never))
             TextField(L10n.tr("Access Key ID", "Access Key ID"), text: $profile.username)
-            SecureField(L10n.tr("Secret Access Key", "Secret Access Key"), text: $password)
+            RevealableSecureField(title: L10n.tr("Secret Access Key", "Secret Access Key"), text: $password)
             Toggle(L10n.tr("使用 Path-Style 路径寻址 (MinIO / 私有云)", "Use Path-Style Addressing (MinIO / Self-hosted)"), isOn: $profile.s3PathStyle)
 
             Picker(L10n.tr("默认存储类型 (Storage Class)", "Storage Class"), selection: $profile.s3StorageClass) {
@@ -1857,7 +1965,7 @@ private struct ProtocolConnectionFieldsView: View {
 
             Toggle(L10n.tr("使用临时 STS Session Token", "Use STS Session Token"), isOn: $profile.s3UseSessionToken)
             if profile.s3UseSessionToken {
-                SecureField(L10n.tr("Session Token (存入钥匙串)", "Session Token (Keychain)"), text: $sessionToken)
+                RevealableSecureField(title: L10n.tr("Session Token (存入钥匙串)", "Session Token (Keychain)"), text: $sessionToken)
             }
 
             DisclosureGroup(
@@ -1894,7 +2002,7 @@ private struct ProtocolConnectionFieldsView: View {
             TextField(L10n.tr("自定义 Endpoint (可选)", "Custom Endpoint (Optional)"), text: $profile.host, prompt: Text("api.backblazeb2.com"))
             TextField(L10n.tr("端口号", "Port"), value: $profile.port, format: .number.grouping(.never))
             TextField(L10n.tr("Key ID", "Key ID"), text: $profile.username)
-            SecureField(L10n.tr("Application Key", "Application Key"), text: $password)
+            RevealableSecureField(title: L10n.tr("Application Key", "Application Key"), text: $password)
             TextField(L10n.tr("初始前缀路径", "Initial Prefix Path"), text: $profile.initialPath)
 
         case .azureBlob:
@@ -1905,9 +2013,9 @@ private struct ProtocolConnectionFieldsView: View {
             Toggle(L10n.tr("使用 SAS 令牌认证 (Shared Access Signature)", "Use SAS Token Authentication"), isOn: $profile.azureUseSAS)
 
             if profile.azureUseSAS {
-                SecureField(L10n.tr("SAS Token (存入钥匙串)", "SAS Token (Keychain)"), text: $sessionToken)
+                RevealableSecureField(title: L10n.tr("SAS Token (存入钥匙串)", "SAS Token (Keychain)"), text: $sessionToken)
             } else {
-                SecureField(L10n.tr("Account Key (存入钥匙串)", "Account Key (Keychain)"), text: $password)
+                RevealableSecureField(title: L10n.tr("Account Key (存入钥匙串)", "Account Key (Keychain)"), text: $password)
             }
             TextField(L10n.tr("初始前缀路径", "Initial Prefix Path"), text: $profile.initialPath)
 
@@ -1916,7 +2024,7 @@ private struct ProtocolConnectionFieldsView: View {
             TextField(L10n.tr("容器名 (Container)", "Container"), text: $profile.swiftContainer, prompt: Text("my-container"))
             TextField(L10n.tr("租户 / 项目 (Tenant / Project)", "Tenant / Project"), text: $profile.swiftTenantOrProject, prompt: Text("prod-project"))
             TextField(L10n.tr("用户名", "Username"), text: $profile.username)
-            SecureField(L10n.tr("API Key / 密码", "API Key / Password"), text: $password)
+            RevealableSecureField(title: L10n.tr("API Key / 密码", "API Key / Password"), text: $password)
             TextField(L10n.tr("自定义主机 (可选)", "Custom Host (Optional)"), text: $profile.host, prompt: Text(L10n.tr("留空则从 Auth URL 解析", "Derived from Auth URL if empty")))
             TextField(L10n.tr("端口号", "Port"), value: $profile.port, format: .number.grouping(.never))
             TextField(L10n.tr("初始前缀路径", "Initial Prefix Path"), text: $profile.initialPath)
@@ -1925,7 +2033,7 @@ private struct ProtocolConnectionFieldsView: View {
             TextField(L10n.tr("服务器地址 (Host)", "Host"), text: $profile.host)
             TextField(L10n.tr("端口号", "Port"), value: $profile.port, format: .number.grouping(.never))
             TextField(L10n.tr("用户名", "Username"), text: $profile.username)
-            SecureField(L10n.tr("登录密码", "Password"), text: $password)
+            RevealableSecureField(title: L10n.tr("登录密码", "Password"), text: $password)
             TextField(L10n.tr("初始远程路径", "Initial Remote Path"), text: $profile.initialPath)
 
             if profile.protocolKind == .sftp {
@@ -1946,7 +2054,7 @@ private struct ProtocolConnectionFieldsView: View {
                         }
                     }
                 }
-                SecureField(L10n.tr("私钥解密口令 (Passphrase)", "Private Key Passphrase"), text: $passphrase)
+                RevealableSecureField(title: L10n.tr("私钥解密口令 (Passphrase)", "Private Key Passphrase"), text: $passphrase)
             } else if profile.protocolKind == .ftp || profile.protocolKind == .ftps || profile.protocolKind == .ftpsExplicit {
                 Toggle(
                     L10n.tr("使用被动模式 (PASV / EPSV)", "Use Passive Mode (PASV / EPSV)"),
@@ -2050,7 +2158,7 @@ struct PasswordPromptSheet: View {
             Text(L10n.tr("钥匙串中没有「\(profile.username)@\(profile.host)」的密码。",
                          "No password for \"\(profile.username)@\(profile.host)\" is stored in Keychain."))
                 .foregroundStyle(.secondary)
-            SecureField(L10n.tr("登录密码", "Password"), text: $password)
+            RevealableSecureField(title: L10n.tr("登录密码", "Password"), text: $password)
                 .textFieldStyle(.roundedBorder)
             Toggle(L10n.tr("将密码保存到系统钥匙串 (Keychain)", "Save password in macOS Keychain"), isOn: $remember)
             HStack {

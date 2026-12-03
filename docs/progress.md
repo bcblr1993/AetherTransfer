@@ -118,3 +118,12 @@
   - `./scripts/test_core.sh`：XCTest 86 项执行（65 项通过、21 项隔离协议夹具跳过、0 失败，含 `AutoUpdaterTests` 10/10 通过）；Swift Testing 7 个 Suite 114 项全部通过（0 失败，含 `RecursiveSearchTests` 7/7、`CodeEditorAndPrefsTests` 9/9、`TransmitV7AutomationTests` 11/11）。
   - `./scripts/test_protocols.sh`：21 项真实本地回环集成测试全部通过（0 失败，`FTPSIntegrationTests` 1/1 + `ProtocolIntegrationTests` 20/20），夹具无残留进程。
   - `swift build -c release -Xswiftc -warnings-as-errors`：0 错误、0 警告；临时打包 `/tmp/AetherTransferVerify` 实机运行检查 `1280×820` 主窗口正常上屏、统一日志零 SwiftUI/AutoLayout/缺失符号/手势告警、AppleScript 正常退出且无残留进程。
+
+2026-12-03：完成 v0.7.1 用户体验与 FTP 传输稳定性修复开发及门禁验证：
+- 单实例更新重启（`--replacing-pid`）：`AutoUpdater.generateRelaunchScript` 在更新重启时传递 `--replacing-pid "$PID"`，`AetherAppDelegate.applicationDidFinishLaunching` 通过 `AutoUpdater.parseReplacingPID` 与 `AutoUpdater.shouldTerminatePeerInstance` 自动终止旧版或孤立同 bundle 进程并前置激活新实例，确保更新后仅存单个运行实例。
+- 高填充无框 3D 航天飞机图标：优化 `website_content/apps/aethertransfer/media/icon.png` 主体填充比例与阴影平衡，对齐 macOS Dock 视觉权重。
+- FTP/FTPS 上传兼容性增强：`CTransfer.c` 启用 `CURLOPT_FTP_SKIP_PASV_IP` 与 30 秒 `CURLOPT_FTP_RESPONSE_TIMEOUT`，并在 ASCII 模式与断点续传上传时避免误传本地 `CURLOPT_INFILESIZE_LARGE`；`RemoteClient` 支持 `EPSV` 失败自动回退 `PASV`（`at_set_ftp_use_epsv`），以及 `.part` 暂存或重命名失败时自动回退直接 `STOR` 上传并清理新建残留。
+- 密码显隐切换与右键复制连接信息：在 `ServersLaunchpadView`、`BrowserPaneViews` 与 `TransmitV6SheetsView` 接入 `RevealableSecureField` 明文显隐切换（覆盖服务器书签、快速连接、第二窗格及网络代理编辑器）；服务器右键菜单新增「复制连接信息」与「复制连接信息（含密码）」（`ServerConnectionShareFormatter`）。
+- 门禁与验证（2026-12-03，`feat/v0.7.1-user-fixes`）：
+  - `./scripts/test_core.sh`：XCTest 104 项执行（82 项通过、22 项隔离协议夹具跳过、0 失败，含 `AutoUpdaterTests` 13 项通过）；Swift Testing 7 个 Suite 114 项全部通过（0 失败）。
+  - `./scripts/test_protocols.sh`：23 项真实本地回环集成测试全部通过（0 失败，`FTPSIntegrationTests` 1/1 + `ProtocolIntegrationTests` 22/22）。

@@ -546,4 +546,189 @@ final class AutoUpdaterTests: XCTestCase {
         XCTAssertTrue(appsLeftovers.isEmpty, "Unexpected leftover swap artifacts: \(appsLeftovers)")
         XCTAssertTrue(tmpUpdaterFiles.isEmpty, "Unexpected leftover script/log files: \(tmpUpdaterFiles)")
     }
+
+    func testRelaunchScriptUsesSingleInstanceOpenWithReplacingPID() {
+        let stagedApp = URL(fileURLWithPath: "/tmp/staging/AetherTransfer.app")
+        let targetApp = URL(fileURLWithPath: "/Applications/AetherTransfer.app")
+
+        let scriptWithRelaunch = AutoUpdater.generateRelaunchScript(
+            stagedAppURL: stagedApp,
+            targetAppURL: targetApp,
+            processIdentifier: 4321,
+            relaunch: true
+        )
+
+        XCTAssertTrue(scriptWithRelaunch.contains("/usr/bin/open '/Applications/AetherTransfer.app' --args --replacing-pid \"$PID\""))
+        XCTAssertFalse(scriptWithRelaunch.contains("/usr/bin/open -n"))
+
+        let scriptWithoutRelaunch = AutoUpdater.generateRelaunchScript(
+            stagedAppURL: stagedApp,
+            targetAppURL: targetApp,
+            processIdentifier: 4321,
+            relaunch: false
+        )
+        XCTAssertFalse(scriptWithoutRelaunch.contains("/usr/bin/open"))
+    }
+
+    func testParseReplacingPID() {
+        XCTAssertEqual(
+            AutoUpdater.parseReplacingPID(from: ["/Applications/AetherTransfer.app/Contents/MacOS/AetherTransfer", "--replacing-pid", "4210"]),
+            4210
+        )
+        XCTAssertEqual(
+            AutoUpdater.parseReplacingPID(from: ["AetherTransfer", "--replacing-pid=9876"]),
+            9876
+        )
+        XCTAssertEqual(
+            AutoUpdater.parseReplacingPID(from: ["AetherTransfer", "--replacing-pid", " 512 "]),
+            512
+        )
+        XCTAssertNil(AutoUpdater.parseReplacingPID(from: ["AetherTransfer", "--replacing-pid"]))
+        XCTAssertNil(AutoUpdater.parseReplacingPID(from: ["AetherTransfer", "--replacing-pid", "abc"]))
+        XCTAssertNil(AutoUpdater.parseReplacingPID(from: ["AetherTransfer", "--replacing-pid", "0"]))
+        XCTAssertNil(AutoUpdater.parseReplacingPID(from: ["AetherTransfer", "--replacing-pid=-5"]))
+        XCTAssertNil(AutoUpdater.parseReplacingPID(from: ["AetherTransfer", "--other", "1234"]))
+    }
+
+    func testShouldTerminatePeerInstanceMatrix() {
+        // Never terminate self
+        XCTAssertFalse(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 100,
+            selfPID: 100,
+            replacingPID: 100,
+            peerBundleExists: false,
+            peerVersion: "0.1.0",
+            selfVersion: "0.8.0",
+            peerBuild: "1",
+            selfBuild: "100"
+        ))
+
+        // Invalid peer PID
+        XCTAssertFalse(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: -1,
+            selfPID: 100,
+            replacingPID: nil,
+            peerBundleExists: false,
+            peerVersion: "0.1.0",
+            selfVersion: "0.8.0",
+            peerBuild: "1",
+            selfBuild: "100"
+        ))
+
+        // Explicit --replacing-pid match
+        XCTAssertTrue(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 200,
+            selfPID: 100,
+            replacingPID: 200,
+            peerBundleExists: true,
+            peerVersion: "0.7.1",
+            selfVersion: "0.7.1",
+            peerBuild: "2026120301",
+            selfBuild: "2026120301"
+        ))
+
+        // Missing peer bundle on disk
+        XCTAssertTrue(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 200,
+            selfPID: 100,
+            replacingPID: nil,
+            peerBundleExists: false,
+            peerVersion: "0.7.1",
+            selfVersion: "0.7.1",
+            peerBuild: "2026120301",
+            selfBuild: "2026120301"
+        ))
+
+        // Older semver
+        XCTAssertTrue(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 200,
+            selfPID: 100,
+            replacingPID: nil,
+            peerBundleExists: true,
+            peerVersion: "0.7.0",
+            selfVersion: "0.7.1",
+            peerBuild: "2026120399",
+            selfBuild: "2026120301"
+        ))
+
+        // Older prerelease vs release
+        XCTAssertTrue(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 200,
+            selfPID: 100,
+            replacingPID: nil,
+            peerBundleExists: true,
+            peerVersion: "0.7.1-beta.1",
+            selfVersion: "0.7.1",
+            peerBuild: "1",
+            selfBuild: "1"
+        ))
+
+        // Newer semver must NOT be terminated even if build is lower
+        XCTAssertFalse(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 200,
+            selfPID: 100,
+            replacingPID: nil,
+            peerBundleExists: true,
+            peerVersion: "0.8.0",
+            selfVersion: "0.7.1",
+            peerBuild: "1",
+            selfBuild: "999"
+        ))
+
+        // Same semver, older build
+        XCTAssertTrue(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 200,
+            selfPID: 100,
+            replacingPID: nil,
+            peerBundleExists: true,
+            peerVersion: "0.7.1",
+            selfVersion: "0.7.1",
+            peerBuild: "9",
+            selfBuild: "10"
+        ))
+
+        // Same semver, same or newer build -> keep peer alive
+        XCTAssertFalse(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 200,
+            selfPID: 100,
+            replacingPID: nil,
+            peerBundleExists: true,
+            peerVersion: "0.7.1",
+            selfVersion: "0.7.1",
+            peerBuild: "2026120301",
+            selfBuild: "2026120301"
+        ))
+        XCTAssertFalse(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 200,
+            selfPID: 100,
+            replacingPID: nil,
+            peerBundleExists: true,
+            peerVersion: "0.7.1",
+            selfVersion: "0.7.1",
+            peerBuild: "2026120302",
+            selfBuild: "2026120301"
+        ))
+
+        // Nil versions, older build -> terminate; nil builds -> keep
+        XCTAssertTrue(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 200,
+            selfPID: 100,
+            replacingPID: nil,
+            peerBundleExists: true,
+            peerVersion: nil,
+            selfVersion: nil,
+            peerBuild: "100",
+            selfBuild: "200"
+        ))
+        XCTAssertFalse(AutoUpdater.shouldTerminatePeerInstance(
+            peerPID: 200,
+            selfPID: 100,
+            replacingPID: 999,
+            peerBundleExists: true,
+            peerVersion: nil,
+            selfVersion: "0.7.1",
+            peerBuild: nil,
+            selfBuild: nil
+        ))
+    }
 }
