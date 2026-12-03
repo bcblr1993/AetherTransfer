@@ -2,6 +2,20 @@
 
 依据：本机 Transmit 协议菜单与 Panic 官方功能/协议文档（2026-10-07）。目标是等价的文件传输工作流，使用自己的品牌、代码与原生 macOS 26 Liquid Glass 设计。
 
+## 已完成对齐（v0.7.0 Option 1 航天飞机图标、更新器修复与 Transmit 5 核心对等）
+
+- **Option 1 3D 航天飞机连续圆角应用图标**：
+  - `website_content/apps/aethertransfer/media/icon.png` 升级为 Option 1 3D 等距航天飞机 1024×1024 透明 RGBA 连续圆角矩形（`squircle` + 柔光投影），并由 `scripts/create_icon.swift` 统一生成应用 `AppIcon.icns`。
+- **应用内更新原子替换闭环修复（`AutoUpdater.swift` / `Workspace.swift` / `SyncAndRulesView.swift`）**：
+  - 修复更新过程中卡在「正在原子替换应用包并重启至…」的问题：在调用 `NSApp.terminate` 前先关闭弹窗与附加 AppKit Sheet 并设置 `isInstallingUpdate` 跳过关闭拦截；新增 `AutoUpdater.preflightInstallTarget` 校验 `.app` 目标、`AppTranslocation` 与父目录/目标可写权限（失败时支持一键「在访达中显示当前应用」）；`generateRelaunchScript` 改用同文件系统 `ditto` 暂存、30 秒 PID 退出超时守卫与自动回滚，并通过 `nohup` 脱离父进程独立运行与清理临时目录/脚本。
+- **本地与远程递归文件搜索（`RecursiveSearchEngine.swift` / `TransmitV7SheetsView.swift`）**：
+  - 新增 `RecursiveSearchSheet`（`⇧⌘F`），通过后台 BFS 遍历本地（`Darwin.realpath` 符号链接环路保护）与远程目录树，支持 `*` / `?` 通配符与子串匹配、大小/修改时间筛选、`maxDepth`/`maxResults` 边界与随时取消，并支持打开定位、Quick Look、传输或复制路径。
+- **语法高亮代码编辑器与跳至行（`CodeSyntaxHighlighter.swift` / `InspectorAndSheetsView.swift` / `TransmitV7SheetsView.swift`）**：
+  - 内置编辑器升级为 AppKit `CodeEditorTextView`（`NSTextView` + `LineNumberRulerView` 行号栏），集成支持 16 种语言的 `CodeSyntaxHighlighter`（512 KB 保护上限与线性无回溯正则）、Go to Line（`⌘L`）、实时行列显示、Word Wrap 开关与 `⌘+` / `⌘-` / `⌘0` 字号调节。
+- **多窗口工作区、启动行为与快捷工作流（`AetherTransferApp.swift` / `Workspace+TransmitV7.swift` / `WebURLMapper.swift` / `SyncPresetsAndAutomation.swift`）**：
+  - 新增独立多窗口工作区（`WindowGroup(id: "workspace-window", for: WindowLaunchRequest.self)`、`⌘N` 新建窗口、标签页右键「移至新窗口」、Launchpad 右键「在新窗口打开」），以及「设置 → 通用」的 `StartupBehavior`（显示启动台 / 打开上次本地文件夹 / 自动连接收藏服务器）。
+  - 新增「忽略规则直接传输」、基于 `WebURLMapper` 的「在浏览器中预览 (`⌥⌘B`)」与「复制 Web URL」（严格拒绝非 `http`/`https` 与 URL userinfo）、文件夹「添加到常用位置 (`⌥⌘P`)」、仅克隆非秘密字段的「创建服务器副本 (`Duplicate Server`)」、preview-first 的 `SyncPresetStore` 同步预设，以及严格拒绝 embedded userinfo 与密钥查询参数的 `AutomationURLRouter`（`aethertransfer://sync|browse|search|download|connect`）。
+
 ## 已完成对齐（v0.6.0 Option C 图标与 Transmit 5 进阶对齐）
 
 - **Option C Glacier Light 连续圆角应用图标**：
@@ -106,7 +120,8 @@
 5. Transmit 5 界面重塑与原生架构对齐：零侧边栏 38pt 统一标题栏标签页与四枚单色工具按钮、原生 `NSOutlineView` 三列树形文件浏览器、28pt 窗格头栏与 Places 栏、高密度 Server Outline（Bonjour + 连接历史）、`⇅` Transfers 弹出面板与 0 字节暂存清理。（已完成 `v0.4.0`）
 6. Transmit 5 原生工作流深度补全：2×2 上传/下载冲突矩阵（含 Resume/Merge）、`CertificateInspector` TLS/SSH 指纹检查、DockSend 与自定义图标、标签页复制/命名样式、`Move To…`/访达显示、`24pt` 活动栏与独立传输/日志窗口。（已完成 `v0.5.0`）
 7. Option C Glacier Light 图标、全局网络代理与 TCP Keep-Alive、规则化云上传请求头、非阻塞文件对比（`⌥⌘=`）、本地访达标签、`Open With`、`Share…` 与默认 FTP/SFTP 客户端设置。（已完成 `v0.6.0`）
-8. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
+8. Option 1 3D 航天飞机图标、应用内更新原子替换修复、本地/远程递归搜索（`⇧⌘F`）、语法高亮代码编辑器（行号与 `⌘L` 跳至行）、多窗口工作区（`⌘N`）、忽略规则传输、浏览器预览（`⌥⌘B`）/ Web URL、同步预设与 `aethertransfer://` 自动化 URL、服务器副本及启动行为设置。（已完成 `v0.7.0`）
+9. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
 
 参考：
 - https://help.panic.com/transmit/transmit5/features/

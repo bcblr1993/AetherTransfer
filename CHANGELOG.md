@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.0] - 2026-12-03
+
+- feat(icon): adopt Option 1 3D isometric space shuttle 1024x1024 transparent RGBA continuous-squircle app icon (`website_content/apps/aethertransfer/media/icon.png` -> `AppIcon.icns`).
+- fix(updater): fix in-app AutoUpdater hang during atomic swap by dismissing attached modal sheets before `NSApp.terminate`, adding `AutoUpdater.preflightInstallTarget` (App Translocation and write-permission checks with Reveal in Finder), staging onto the target filesystem via `ditto`, detaching the swap helper via `nohup` with PID-exit timeout guard and rollback, and adding real child-process end-to-end tests in `AutoUpdaterTests`.
+- feat(search): add `RecursiveSearchEngine` (`searchLocal` with `Darwin.realpath` symlink-loop guard and `searchRemote` BFS with `maxDepth`/`maxResults`, wildcard glob/substring matching, size/modified-date filters, and cooperative cancellation) plus `RecursiveSearchSheet` (`⇧⌘F`).
+- feat(editor): upgrade `QuickEditorSheet` to native AppKit `CodeEditorTextView` (`NSTextView` + `LineNumberRulerView` line numbers) powered by `CodeSyntaxHighlighter` (16 languages, 512 KB cap, non-backtracking regexes), Go to Line (`⌘L`), cursor line/column indicator, word-wrap toggle, and `⌘+`/`⌘-`/`⌘0` font zoom persisted in `FilesPreferencesStore`.
+- feat(windows-prefs): add multi-window workspace support (`WindowGroup(id: "workspace-window", for: WindowLaunchRequest.self)`, `⌘N` New Window, `Move Tab to New Window`, `Open in New Window`), `StartupBehavior` settings (`Show Servers Launchpad`, `Open Last Local Folder`, `Auto-Connect Favorite`), and `Duplicate Server` (non-secret fields only).
+- feat(workflows-automation): add `Transfer Without Rules`, `WebURLMapper` (`Preview in Browser` `⌥⌘B` / `Copy Web URL` rejecting non-HTTP(S) and URL userinfo), `Add Folder to Places` (`⌥⌘P`), `SyncPresetStore` preview-first presets, and `AutomationURLRouter` (`aethertransfer://sync|browse|search|download|connect` rejecting embedded userinfo and secret query parameters).
+- test(core): add `RecursiveSearchTests`, `CodeEditorAndPrefsTests`, `TransmitV7AutomationTests`, and expanded `AutoUpdaterTests`.
+
 ## [0.6.0] - 2026-12-02
 
 - feat(icon): adopt Option C Glacier Light 1024x1024 transparent RGBA continuous-squircle app icon (`website_content/apps/aethertransfer/media/icon.png` -> `AppIcon.icns`).

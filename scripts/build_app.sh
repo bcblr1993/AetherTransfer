@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${VERSION:-0.6.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-2026120203}"
+VERSION="${VERSION:-0.7.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-2026120301}"
 FEED_URL="${FEED_URL:-https://github.com/bcblr1993/AetherTransfer/releases/latest/download/appcast.json}"
 ENTITLEMENTS="scripts/Entitlements.plist"
 
@@ -146,8 +146,8 @@ cat > "outputs/appcast.json" <<JSON
     "sha256": "${ZIP_SHA256}",
     "sizeBytes": ${ZIP_SIZE},
     "minimumSystemVersion": "26.0",
-    "releaseNotesZh": "AetherTransfer v${VERSION}（Option C 冰川浅色圆角图标与 Transmit 5 全栈对齐）：采用全新 Option C Glacier Light 1024px 透明圆角矩形图标；新增网络代理（HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5h，Keychain 凭据与绕过列表）与 TCP Keep-Alive（覆盖 libcurl 与 URLSession 云客户端）；新增规则化自定义云存储上传请求头（S3 / R2 / MinIO、B2、Azure、Swift，拦截签名与敏感头）；新增非阻塞逐行文件对比与二进制 SHA-256 校验对比面板（⌥⌘=）；新增本地访达标签圆点与编辑、打开方式、原生共享面板（NSSharingServicePicker）及系统默认 FTP/SFTP 客户端设置。",
-    "releaseNotesEn": "AetherTransfer v${VERSION} (Option C Glacier Light Icon & Transmit 5 Parity): introduces the new Option C Glacier Light 1024px transparent squircle app icon; adds global Network Proxy (HTTP, HTTPS, SOCKS4, SOCKS5, SOCKS5h with Keychain credentials and bypass hosts) plus TCP Keep-Alive across libcurl and URLSession cloud clients; adds glob-based Custom Cloud Upload Header Rules for S3/R2/MinIO, B2, Azure, and Swift with strict header sanitization; adds an off-main-thread File Compare sheet (⌥⌘=) with line diff, unified patch export, and binary SHA-256 comparison; and adds local Finder Tags, Open With, native Share… (NSSharingServicePicker), and Default FTP/SFTP Client registration."
+    "releaseNotesZh": "AetherTransfer v${VERSION}（Option 1 3D 航天飞机图标、应用内更新修复与 Transmit 5 核心功能对齐）：升级全新 Option 1 3D 等距航天飞机 1024px 透明连续圆角图标；修复应用内在线更新卡住问题（安装前退出模态弹窗、可写与 App Translocation 预检、独立 nohup 原子替换与失败回滚）；新增本地与远程递归文件搜索（⇧⌘F，支持通配符与过滤条件）；内置编辑器升级为原生代码编辑器，支持 16 种语言语法高亮、行号栏、跳至行（⌘L）、自动换行与字号调节；支持多窗口独立工作区（⌘N 与标签页移至新窗口）；新增忽略规则直接传输、在浏览器中预览（⌥⌘B）/ 复制 Web URL、添加文件夹到常用位置（⌥⌘P）、目录同步预设与 aethertransfer:// 自动化 URL、服务器书签副本及窗口启动行为设置。",
+    "releaseNotesEn": "AetherTransfer v${VERSION} (Option 1 3D Shuttle Icon, Updater Fix & Transmit 5 Core Parity): introduces the new Option 1 3D isometric space shuttle 1024px transparent squircle app icon; fixes the in-app AutoUpdater hang via modal sheet dismissal, target/App Translocation preflight, and detached atomic bundle swap with rollback; adds local and remote Recursive File Search (⇧⌘F) with glob patterns and filters; upgrades the built-in editor with syntax highlighting across 16 languages, line-number gutter, Go to Line (⌘L), and word-wrap controls; adds multi-window workspaces (⌘N / Move Tab to New Window), Transfer Without Rules, Preview in Browser (⌥⌘B) / Copy Web URL, Add Folder to Places (⌥⌘P), Sync Presets & aethertransfer:// automation URLs, Duplicate Server, and Startup Behavior settings."
   }
 }
 JSON

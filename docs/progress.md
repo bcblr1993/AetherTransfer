@@ -108,3 +108,13 @@
   - `./scripts/test_core.sh`：169 项执行（XCTest 82 项执行、61 项通过、21 项隔离协议夹具跳过、0 失败；Swift Testing 4 个 Suite 87 项全部通过、0 失败）。
   - `./scripts/test_protocols.sh`：21 项真实本地回环集成测试全部通过（0 失败）。
   - `swift build -c release -Xswiftc -warnings-as-errors`：0 错误、0 警告；临时打包 `.app` 实机运行检查 `1280×820` 窗口正常、统一日志零运行时告警、无残留进程。
+
+2026-12-03：完成 v0.7.0 Option 1 航天飞机图标、应用内更新器修复与 Transmit 5 核心功能对齐开发及全量门禁验证：
+- Option 1 3D 航天飞机图标：`website_content/apps/aethertransfer/media/icon.png` 升级为 1024×1024 透明 RGBA 连续圆角矩形（`824×824` 居中航天飞机主体 + 柔光投影），并由 `scripts/create_icon.swift` 生成应用 `AppIcon.icns`。
+- 应用内更新原子替换修复：`AutoUpdater` 新增 `AutoUpdateError.appTranslocated` / `.targetNotWritable` 与 `preflightInstallTarget`，`generateRelaunchScript` 改用同文件系统 `ditto` 暂存、30 秒 PID 退出超时保护（超时退出码 `2` 不覆盖运行中应用）、失败回滚并清理 `.rollback-*` / `.AetherTransfer-staged-*` / 临时脚本与日志；`installAndRelaunch` 通过 `nohup` 启动真正脱离父进程的替换助手；`Workspace.installUpdateAndRelaunch` 先退出附加模态弹窗并触发 `NSApp.terminate` + `2.0s` `Darwin.exit(0)` 兜底，彻底解决更新卡在「正在原子替换应用包并重启至…」的问题。
+- 递归文件搜索与语法高亮代码编辑器：新增 `RecursiveSearchEngine`（本地 `Darwin.realpath` 符号链接环路保护与远程 BFS 广度遍历、`maxDepth=10` / `maxResults=500`、通配符 `*`/`?` 与大小/时间过滤、可取消）与 `RecursiveSearchSheet`（`⇧⌘F`）；新增 `CodeSyntaxHighlighter`（16 种语言、512 KB 保护上限、无回溯正则）与 `CodeEditorTextView`（`NSTextView` + `LineNumberRulerView` 行号栏、Go to Line `⌘L`、实时行列指示与字号/换行设置持久化）。
+- 多窗口、同步预设、自动化 URL 与核心工作流：新增 `WindowGroup(id: "workspace-window", for: WindowLaunchRequest.self)` 多窗口独立工作区（`⌘N`、标签页移至新窗口、服务器在新窗口打开）与 `StartupBehavior` 启动行为设置；新增「忽略规则直接传输」、基于 `WebURLMapper` 的「在浏览器中预览 (`⌥⌘B`)」/「复制 Web URL」、「添加到常用位置 (`⌥⌘P`)」、仅克隆非秘密字段的 `duplicateServer`、`SyncPresetStore` preview-first 同步预设，以及严格拒绝 URL userinfo 与敏感查询参数的 `AutomationURLRouter`（`aethertransfer://sync|browse|search|download|connect`）。
+- 门禁与验证（2026-12-03，`feat/v0.7-transmit-core-parity` `1dd8b56`）：
+  - `./scripts/test_core.sh`：XCTest 86 项执行（65 项通过、21 项隔离协议夹具跳过、0 失败，含 `AutoUpdaterTests` 10/10 通过）；Swift Testing 7 个 Suite 114 项全部通过（0 失败，含 `RecursiveSearchTests` 7/7、`CodeEditorAndPrefsTests` 9/9、`TransmitV7AutomationTests` 11/11）。
+  - `./scripts/test_protocols.sh`：21 项真实本地回环集成测试全部通过（0 失败，`FTPSIntegrationTests` 1/1 + `ProtocolIntegrationTests` 20/20），夹具无残留进程。
+  - `swift build -c release -Xswiftc -warnings-as-errors`：0 错误、0 警告；临时打包 `/tmp/AetherTransferVerify` 实机运行检查 `1280×820` 主窗口正常上屏、统一日志零 SwiftUI/AutoLayout/缺失符号/手势告警、AppleScript 正常退出且无残留进程。
