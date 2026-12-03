@@ -394,4 +394,51 @@ struct TransmitV7AutomationTests {
         #expect(redacted.contains("favorite=Prod"))
         #expect(redacted.contains("remote=/srv"))
     }
+
+    @Test("AutomationURLRouter validates directions, booleans, and redacts cloud token keys")
+    func automationURLRouterValidationAndCloudTokenRedaction() throws {
+        let invalidDirectionURL = try #require(URL(string: "aethertransfer://sync?favorite=Prod&direction=sideways"))
+        #expect(throws: AutomationURLRouterError.invalidDirection("sideways")) {
+            try AutomationURLRouter.parse(invalidDirectionURL)
+        }
+
+        let invalidBoolURL = try #require(URL(string: "aethertransfer://sync?favorite=Prod&simulate=maybe"))
+        #expect(throws: AutomationURLRouterError.invalidBooleanParameter(name: "simulate", value: "maybe")) {
+            try AutomationURLRouter.parse(invalidBoolURL)
+        }
+
+        let cloudTokenURL = try #require(URL(string: "aethertransfer://download?favorite=Prod&remote=/a.txt&access_token=abc&sig=xyz&sas_token=123"))
+        let redacted = AutomationURLRouter.redactedURLString(cloudTokenURL)
+        #expect(!redacted.contains("abc"))
+        #expect(!redacted.contains("xyz"))
+        #expect(!redacted.contains("123"))
+        #expect(redacted.contains("access_token=[REDACTED]"))
+        #expect(redacted.contains("sig=[REDACTED]"))
+        #expect(redacted.contains("sas_token=[REDACTED]"))
+    }
+
+    @Test("CustomPlacesStore saves and reloads pinned local and remote places with 0600 permissions")
+    func customPlacesStoreRoundTrip() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aether-places-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let storeFile = tempDir.appendingPathComponent("places.json")
+        let store = CustomPlacesStore(file: storeFile)
+        #expect(try store.load().isEmpty)
+
+        let serverID = UUID()
+        let places = [
+            CustomPlaceItem(name: "Workspace", path: "/Users/dev/Workspace", isRemote: false, profileId: nil),
+            CustomPlaceItem(name: "WebRoot", path: "/var/www/html", isRemote: true, profileId: serverID, systemImage: "network")
+        ]
+        try store.save(places)
+
+        let loaded = try store.load()
+        #expect(loaded == places)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: storeFile.path)
+        let posix = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(posix == 0o600)
+    }
 }

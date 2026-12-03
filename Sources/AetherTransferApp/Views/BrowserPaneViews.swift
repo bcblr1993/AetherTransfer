@@ -333,9 +333,13 @@ struct BrowserEntryContextMenu: View {
                 }
             }
 
-            if workspace.canPreviewInBrowser(entry, remote: role.isRemote) {
+            if workspace.canPreviewInBrowser(entry, remote: role.isRemote) || (role == .secondRemote && workspace.webURL(for: entry, remote: true, role: .secondRemote) != nil) {
                 Button(L10n.tr("在浏览器中预览", "Preview in Browser")) {
-                    workspace.previewInBrowser(entry, remote: role.isRemote)
+                    if role == .secondRemote, let url = workspace.webURL(for: entry, remote: true, role: .secondRemote) {
+                        NSWorkspace.shared.open(url)
+                    } else {
+                        workspace.previewInBrowser(entry, remote: role.isRemote)
+                    }
                 }
             }
 
@@ -360,12 +364,13 @@ struct BrowserEntryContextMenu: View {
             Divider()
 
             if entry.isDirectory {
-                Button(L10n.tr("固定到常用位置", "Pin Folder to Places")) {
-                    let pid: UUID? = role == .primaryRemote
-                        ? workspace.connectedProfile?.id
-                        : (role == .secondRemote ? layout.secondRemoteProfile?.id : nil)
-                    layout.pinCustomPlace(name: entry.name, path: entry.path, isRemote: role.isRemote, profileId: pid)
-                    workspace.flashNotice(L10n.tr("已固定到常用位置：\(entry.name)", "Pinned to Places: \(entry.name)"))
+                Button(L10n.tr("添加到常用位置", "Add to Places")) {
+                    workspace.addFolderToPlaces(entry, remote: role.isRemote, role: role)
+                }
+                if role == .leftLocal || role == .primaryRemote {
+                    Button(L10n.tr("在文件夹中递归查找…", "Recursive Search in Folder…")) {
+                        workspace.openRecursiveSearch(remote: role.isRemote, rootPath: entry.path)
+                    }
                 }
             }
 
@@ -410,10 +415,19 @@ struct BrowserEntryContextMenu: View {
                 Button(L10n.tr("复制服务器 URL", "Copy Server URL")) {
                     workspace.copyPathOrURL(entry, remote: true, asURL: true)
                 }
+                if workspace.webURL(for: entry, remote: true, role: role) != nil {
+                    Button(L10n.tr("复制 Web URL", "Copy Web URL")) {
+                        workspace.copyWebURL(entry, remote: true, role: role)
+                    }
+                }
                 if workspace.connectedProfile?.protocolKind == .s3 && !entry.isDirectory {
                     Button(L10n.tr("复制 S3 临时签名链接 (1小时有效)", "Copy S3 Presigned URL (1h)")) {
                         workspace.copyPathOrURL(entry, remote: true, asURL: true, presignedS3: true)
                     }
+                }
+            } else if role == .secondRemote, workspace.webURL(for: entry, remote: true, role: role) != nil {
+                Button(L10n.tr("复制 Web URL", "Copy Web URL")) {
+                    workspace.copyWebURL(entry, remote: true, role: role)
                 }
             }
 
@@ -553,12 +567,13 @@ struct BrowserBackgroundContextMenu: View {
             }
         }
         Divider()
-        Button(L10n.tr("将当前目录固定到常用位置", "Pin Current Folder to Places")) {
-            let name = (directoryPath as NSString).lastPathComponent
-            let pid: UUID? = role == .primaryRemote
-                ? workspace.connectedProfile?.id
-                : (role == .secondRemote ? layout.secondRemoteProfile?.id : nil)
-            layout.pinCustomPlace(name: name, path: directoryPath, isRemote: role.isRemote, profileId: pid)
+        Button(L10n.tr("添加到常用位置", "Add to Places")) {
+            workspace.addFolderToPlaces(nil, remote: role.isRemote, role: role)
+        }
+        if role == .leftLocal || role == .primaryRemote {
+            Button(L10n.tr("在文件夹中递归查找…", "Recursive Search in Folder…")) {
+                workspace.openRecursiveSearch(remote: role.isRemote, rootPath: directoryPath)
+            }
         }
         Button(L10n.tr("刷新", "Refresh")) {
             workspace.refreshPane(role: role, layout: layout)
@@ -573,6 +588,7 @@ struct MainView: View {
     @ObservedObject private var rulesStore: RulesAndTranscriptStore
     @ObservedObject private var v3Store: TransmitV3UIStore
     @ObservedObject private var v6Store: TransmitV6UIStore
+    @ObservedObject private var v7Store: TransmitV7UIStore
     @ObservedObject private var appearance: PaneAppearanceState
     @ObservedObject private var layout: PaneLayoutController
     @State private var showConnect = false
@@ -583,6 +599,7 @@ struct MainView: View {
         self._rulesStore = ObservedObject(wrappedValue: workspace.rulesAndTranscriptStore)
         self._v3Store = ObservedObject(wrappedValue: workspace.v3UIStore)
         self._v6Store = ObservedObject(wrappedValue: workspace.v6UIStore)
+        self._v7Store = ObservedObject(wrappedValue: workspace.v7UIStore)
         self._appearance = ObservedObject(wrappedValue: workspace.appearance)
         self._layout = ObservedObject(wrappedValue: workspace.layout)
     }
@@ -844,6 +861,42 @@ struct MainView: View {
         .sheet(item: $v6Store.comparePayload) { payload in
             FileCompareSheet(payload: payload)
         }
+        .sheet(isPresented: $v7Store.showRecursiveSearch, onDismiss: {
+            workspace.cancelRecursiveSearch()
+        }) {
+            RecursiveSearchSheet(
+                localRootPath: workspace.activeRecursiveSearchLocalRoot,
+                remoteRootPath: workspace.activeRecursiveSearchRemoteRoot,
+                isRemoteConnected: workspace.connectedProfile != nil,
+                initialScope: v7Store.recursiveSearchRemote ? .remote : .local,
+                initialQuery: v7Store.recursiveSearchInitialQuery,
+                results: workspace.recursiveSearchDraftRows,
+                isScanning: v7Store.isRecursiveSearching,
+                statusMessage: v7Store.isRecursiveSearching
+                    ? L10n.tr(
+                        "已匹配 \(v7Store.recursiveSearchProgressCount) 项",
+                        "\(v7Store.recursiveSearchProgressCount) match(es)"
+                    )
+                    : nil,
+                errorMessage: v7Store.recursiveSearchError,
+                onStartSearch: { options in
+                    workspace.startRecursiveSearch(options: options)
+                },
+                onCancelSearch: {
+                    workspace.cancelRecursiveSearch()
+                },
+                onOpenOrReveal: { row in
+                    workspace.jumpToSearchResult(row)
+                },
+                onQuickLook: { row in
+                    workspace.quickLookSearchResult(row)
+                },
+                onTransfer: { row in
+                    workspace.transferSearchResult(row)
+                }
+            )
+        }
+        .focusedSceneObject(workspace)
         .overlay {
             if workspace.isAnalyzingSync {
                 ZStack {
@@ -1772,15 +1825,21 @@ struct FilePaneView: View {
 
     private var outlineCallbacks: OutlineFileActionCallbacks {
         let opposite = BrowserTransferRouter.oppositeAction(from: role, workspace: workspace, layout: layout)
+        let allowBypassRules = (role == .leftLocal || role == .primaryRemote) && opposite.isEnabled
+        let allowRecursiveSearch = (role == .leftLocal || role == .primaryRemote)
         return OutlineFileActionCallbacks(
             transferOppositeTitle: opposite.title,
             canTransferOpposite: opposite.isEnabled,
+            canTransferWithoutRules: allowBypassRules,
             canCopyURL: role == .primaryRemote,
             canDuplicate: role == .leftLocal || role == .primaryRemote,
             showHidden: workspace.showHidden,
             onTransferOpposite: { entries in
                 opposite.perform(entries)
             },
+            onTransferWithoutRules: allowBypassRules ? { entries in
+                workspace.transferWithoutRules(entries, remote: role == .primaryRemote)
+            } : nil,
             onQuickLook: { entry in
                 workspace.previewEntry(entry, in: role, layout: layout)
             },
@@ -1792,6 +1851,19 @@ struct FilePaneView: View {
             },
             onExternalEdit: { entry in
                 workspace.openInExternalEditor(entry, in: role, layout: layout)
+            },
+            canPreviewInBrowser: { entry in
+                if role == .secondRemote {
+                    return workspace.webURL(for: entry, remote: true, role: .secondRemote) != nil
+                }
+                return workspace.canPreviewInBrowser(entry, remote: role.isRemote)
+            },
+            onPreviewInBrowser: { entry in
+                if role == .secondRemote, let url = workspace.webURL(for: entry, remote: true, role: .secondRemote) {
+                    NSWorkspace.shared.open(url)
+                } else {
+                    workspace.previewInBrowser(entry, remote: role.isRemote)
+                }
             },
             onNewFolder: { targetDir in
                 workspace.createFolder(in: role, layout: layout, directoryOverride: targetDir)
@@ -1826,6 +1898,12 @@ struct FilePaneView: View {
             onCopyURL: { entry in
                 workspace.copyPathOrURL(entry, remote: true, asURL: true)
             },
+            canCopyWebURL: { entry in
+                role.isRemote && workspace.webURL(for: entry, remote: true, role: role) != nil
+            },
+            onCopyWebURL: { entry in
+                workspace.copyWebURL(entry, remote: true, role: role)
+            },
             onGetInfo: { entry in
                 layout.activePaneSide = side
                 selection = [entry.id]
@@ -1843,12 +1921,18 @@ struct FilePaneView: View {
                 workspace.showHidden.toggle()
             },
             onPinFolderToPlaces: { entry, targetPath in
-                let dirPath = entry?.path ?? targetPath
-                let dirName = entry?.name ?? ((dirPath as NSString).lastPathComponent.isEmpty ? "/" : (dirPath as NSString).lastPathComponent)
-                let pid = activeProfileID
-                layout.pinCustomPlace(name: dirName, path: dirPath, isRemote: remote, profileId: pid)
-                workspace.flashNotice(L10n.tr("已固定到常用位置：\(dirName)", "Pinned to Places: \(dirName)"))
+                if let entry {
+                    workspace.addFolderToPlaces(entry, remote: remote, role: role)
+                } else {
+                    let dirName = (targetPath as NSString).lastPathComponent.isEmpty ? "/" : (targetPath as NSString).lastPathComponent
+                    let pid = activeProfileID
+                    layout.pinCustomPlace(name: dirName, path: targetPath, isRemote: remote, profileId: pid)
+                    workspace.flashNotice(L10n.tr("已添加到常用位置：\(dirName)", "Added to Places: \(dirName)"))
+                }
             },
+            onRecursiveSearchFolder: allowRecursiveSearch ? { folderPath in
+                workspace.openRecursiveSearch(remote: role.isRemote, rootPath: folderPath)
+            } : nil,
             canCompare: { entries in
                 workspace.canCompareEntries(entries, in: role, layout: layout)
             },
