@@ -220,4 +220,330 @@ final class AutoUpdaterTests: XCTestCase {
         XCTAssertEqual(url.host, "github.com")
         XCTAssertEqual(url.path, "/bcblr1993/AetherTransfer/releases/latest/download/appcast.json")
     }
+
+    // MARK: - Helper for building mock .app bundles in tests
+
+    private func createMockAppBundle(
+        at bundleURL: URL,
+        version: String,
+        buildNumber: String = "2026120301",
+        adHocSign: Bool = false,
+        extraMarkerText: String? = nil
+    ) throws {
+        let fm = FileManager.default
+        let macOSDir = bundleURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+
+        let execURL = macOSDir.appendingPathComponent("AetherTransfer")
+        let scriptExec = "#!/bin/sh\necho 'AetherTransfer \(version)'\n"
+        try scriptExec.data(using: .utf8)!.write(to: execURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: execURL.path)
+
+        let infoPlist: [String: Any] = [
+            "CFBundleExecutable": "AetherTransfer",
+            "CFBundleIdentifier": "com.aethernative.AetherTransfer",
+            "CFBundleName": "AetherTransfer",
+            "CFBundleShortVersionString": version,
+            "CFBundleVersion": buildNumber,
+            "CFBundlePackageType": "APPL"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: infoPlist, format: .xml, options: 0)
+        try plistData.write(to: bundleURL.appendingPathComponent("Contents/Info.plist"))
+
+        if let extraMarkerText {
+            try extraMarkerText.data(using: .utf8)!.write(to: bundleURL.appendingPathComponent("Contents/marker.txt"))
+        }
+
+        if adHocSign {
+            let signProc = Process()
+            signProc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            signProc.arguments = ["--force", "--sign", "-", bundleURL.path]
+            try signProc.run()
+            signProc.waitUntilExit()
+            XCTAssertEqual(signProc.terminationStatus, 0)
+        }
+    }
+
+    private func readBundleVersion(at bundleURL: URL) throws -> String? {
+        let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        let data = try Data(contentsOf: plistURL)
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        return plist?["CFBundleShortVersionString"] as? String
+    }
+
+    func testPreflightRejectsAppTranslocationAndNonWritableTarget() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("AetherPreflightTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let stagedApp = tempRoot.appendingPathComponent("staging/unpacked/AetherTransfer.app", isDirectory: true)
+        try createMockAppBundle(at: stagedApp, version: "0.7.0")
+
+        // 1. AppTranslocation path must be rejected with .appTranslocated
+        let translocatedTarget = URL(fileURLWithPath: "/private/var/folders/xx/yy/T/AppTranslocation/11111111-2222-3333-4444-555555555555/d/AetherTransfer.app")
+        XCTAssertThrowsError(try AutoUpdater.preflightInstallTarget(stagedAppURL: stagedApp, targetAppURL: translocatedTarget)) { error in
+            guard case AutoUpdateError.appTranslocated = error else {
+                XCTFail("Expected .appTranslocated, got \(error)")
+                return
+            }
+        }
+
+        // 2. Non-.app target must throw .installationFailed
+        let nonAppTarget = tempRoot.appendingPathComponent("Applications/NotAnApp", isDirectory: true)
+        XCTAssertThrowsError(try AutoUpdater.preflightInstallTarget(stagedAppURL: stagedApp, targetAppURL: nonAppTarget)) { error in
+            guard case AutoUpdateError.installationFailed = error else {
+                XCTFail("Expected .installationFailed for non-.app target, got \(error)")
+                return
+            }
+        }
+
+        // 3. Missing staged bundle must throw .installationFailed
+        let writableDir = tempRoot.appendingPathComponent("WritableApps", isDirectory: true)
+        try fm.createDirectory(at: writableDir, withIntermediateDirectories: true)
+        let writableTarget = writableDir.appendingPathComponent("AetherTransfer.app", isDirectory: true)
+        let missingStaged = tempRoot.appendingPathComponent("staging/unpacked/Missing.app", isDirectory: true)
+        XCTAssertThrowsError(try AutoUpdater.preflightInstallTarget(stagedAppURL: missingStaged, targetAppURL: writableTarget)) { error in
+            guard case AutoUpdateError.installationFailed = error else {
+                XCTFail("Expected .installationFailed for missing staged bundle, got \(error)")
+                return
+            }
+        }
+
+        // 4. Read-only (0o555) parent directory must throw .targetNotWritable
+        let readOnlyDir = tempRoot.appendingPathComponent("ReadOnlyApps", isDirectory: true)
+        try fm.createDirectory(at: readOnlyDir, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlyDir.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readOnlyDir.path) }
+
+        let readOnlyTarget = readOnlyDir.appendingPathComponent("AetherTransfer.app", isDirectory: true)
+        XCTAssertThrowsError(try AutoUpdater.preflightInstallTarget(stagedAppURL: stagedApp, targetAppURL: readOnlyTarget)) { error in
+            guard case AutoUpdateError.targetNotWritable = error else {
+                XCTFail("Expected .targetNotWritable for 0o555 parent dir, got \(error)")
+                return
+            }
+        }
+
+        // 5. Writable .app target passes
+        try createMockAppBundle(at: writableTarget, version: "0.6.0")
+        XCTAssertNoThrow(try AutoUpdater.preflightInstallTarget(stagedAppURL: stagedApp, targetAppURL: writableTarget))
+    }
+
+    func testRelaunchScriptAbortsSafelyIfProcessDoesNotExit() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("AetherTimeoutTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let stagedApp = tempRoot.appendingPathComponent("staging/unpacked/AetherTransfer.app", isDirectory: true)
+        try createMockAppBundle(at: stagedApp, version: "0.7.0")
+
+        let targetApp = tempRoot.appendingPathComponent("Applications/AetherTransfer.app", isDirectory: true)
+        try createMockAppBundle(at: targetApp, version: "0.6.0", extraMarkerText: "keep-old")
+
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["5"]
+        try sleeper.run()
+        defer {
+            if sleeper.isRunning {
+                sleeper.terminate()
+                sleeper.waitUntilExit()
+            }
+        }
+
+        let scriptURL = tempRoot.appendingPathComponent("abort-updater.sh")
+        let logURL = tempRoot.appendingPathComponent("abort-updater.log")
+        let script = AutoUpdater.generateRelaunchScript(
+            stagedAppURL: stagedApp,
+            targetAppURL: targetApp,
+            processIdentifier: sleeper.processIdentifier,
+            relaunch: false,
+            waitTimeoutTenths: 5,
+            scriptPath: scriptURL,
+            logPath: logURL
+        )
+        try script.data(using: .utf8)!.write(to: scriptURL)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = [scriptURL.path]
+        try proc.run()
+        proc.waitUntilExit()
+
+        XCTAssertNotEqual(proc.terminationStatus, 0)
+        XCTAssertEqual(try readBundleVersion(at: targetApp), "0.6.0")
+        XCTAssertTrue(fm.fileExists(atPath: targetApp.appendingPathComponent("Contents/marker.txt").path))
+        XCTAssertTrue(fm.fileExists(atPath: logURL.path))
+        let logText = try String(contentsOf: logURL, encoding: .utf8)
+        XCTAssertFalse(logText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        sleeper.terminate()
+        sleeper.waitUntilExit()
+    }
+
+    func testRelaunchScriptSameFilesystemDittoSwapAndRollback() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("AetherDittoSwapTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        // Part A: Successful same-filesystem ditto swap + complete cleanup
+        let stagingRoot = tempRoot.appendingPathComponent("staging-ok", isDirectory: true)
+        let stagedApp = stagingRoot.appendingPathComponent("unpacked/AetherTransfer.app", isDirectory: true)
+        try createMockAppBundle(at: stagedApp, version: "0.7.0")
+
+        let appsDir = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        let targetApp = appsDir.appendingPathComponent("AetherTransfer.app", isDirectory: true)
+        try createMockAppBundle(at: targetApp, version: "0.6.0", extraMarkerText: "old-marker")
+
+        let scriptURL = tempRoot.appendingPathComponent("swap-ok.sh")
+        let logURL = tempRoot.appendingPathComponent("swap-ok.log")
+        let fakePID: Int32 = 999998
+
+        let script = AutoUpdater.generateRelaunchScript(
+            stagedAppURL: stagedApp,
+            targetAppURL: targetApp,
+            processIdentifier: fakePID,
+            relaunch: false,
+            waitTimeoutTenths: 5,
+            scriptPath: scriptURL,
+            logPath: logURL
+        )
+        try script.data(using: .utf8)!.write(to: scriptURL)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+
+        let swapProc = Process()
+        swapProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        swapProc.arguments = [scriptURL.path]
+        try swapProc.run()
+        swapProc.waitUntilExit()
+
+        XCTAssertEqual(swapProc.terminationStatus, 0)
+        XCTAssertEqual(try readBundleVersion(at: targetApp), "0.7.0")
+        XCTAssertFalse(fm.fileExists(atPath: targetApp.appendingPathComponent("Contents/marker.txt").path))
+        XCTAssertFalse(fm.fileExists(atPath: appsDir.appendingPathComponent("AetherTransfer.app.rollback-\(fakePID)").path))
+        XCTAssertFalse(fm.fileExists(atPath: appsDir.appendingPathComponent(".AetherTransfer-staged-\(fakePID).app").path))
+        XCTAssertFalse(fm.fileExists(atPath: stagingRoot.path))
+        XCTAssertFalse(fm.fileExists(atPath: scriptURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: logURL.path))
+
+        // Part B: Staged source fails -> target remains intact (and rollback leaves no partial state)
+        let missingStaged = tempRoot.appendingPathComponent("staging-missing/unpacked/AetherTransfer.app", isDirectory: true)
+        let failScriptURL = tempRoot.appendingPathComponent("swap-fail.sh")
+        let failLogURL = tempRoot.appendingPathComponent("swap-fail.log")
+        let failScript = AutoUpdater.generateRelaunchScript(
+            stagedAppURL: missingStaged,
+            targetAppURL: targetApp,
+            processIdentifier: fakePID,
+            relaunch: false,
+            waitTimeoutTenths: 5,
+            scriptPath: failScriptURL,
+            logPath: failLogURL
+        )
+        try failScript.data(using: .utf8)!.write(to: failScriptURL)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failScriptURL.path)
+
+        let failProc = Process()
+        failProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        failProc.arguments = [failScriptURL.path]
+        try failProc.run()
+        failProc.waitUntilExit()
+
+        XCTAssertNotEqual(failProc.terminationStatus, 0)
+        XCTAssertEqual(try readBundleVersion(at: targetApp), "0.7.0")
+        XCTAssertFalse(fm.fileExists(atPath: appsDir.appendingPathComponent("AetherTransfer.app.rollback-\(fakePID)").path))
+        XCTAssertFalse(fm.fileExists(atPath: appsDir.appendingPathComponent(".AetherTransfer-staged-\(fakePID).app").path))
+    }
+
+    func testDetachedInstallAndRelaunchEndToEndWithLiveChildProcess() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("AetherE2EUpdaterTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        // Build mock v0.6.0 target .app
+        let appsDir = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        let targetApp = appsDir.appendingPathComponent("AetherTransfer.app", isDirectory: true)
+        try createMockAppBundle(at: targetApp, version: "0.6.0", extraMarkerText: "v060")
+
+        // Build signed mock v0.7.0 .app, zip it, and stage via downloadAndStageUpdate
+        let buildApp = tempRoot.appendingPathComponent("build/AetherTransfer.app", isDirectory: true)
+        try createMockAppBundle(at: buildApp, version: "0.7.0", buildNumber: "2026120307", adHocSign: true)
+        let zipURL = tempRoot.appendingPathComponent("AetherTransfer-0.7.0.zip")
+        try ArchiveHelper.createZip(from: [buildApp], destinationZipURL: zipURL)
+        let sha256 = try AutoUpdater.computeSHA256Hex(of: zipURL)
+        let zipSize = (try fm.attributesOfItem(atPath: zipURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+
+        let release = UpdateRelease(
+            version: "0.7.0",
+            buildNumber: "2026120307",
+            publishedAt: "2026-12-03T00:00:00Z",
+            downloadURL: zipURL.absoluteString,
+            sha256: sha256,
+            sizeBytes: zipSize,
+            releaseNotesZh: "v0.7.0 测试版本",
+            releaseNotesEn: "v0.7.0 test release"
+        )
+        let stagingRoot = tempRoot.appendingPathComponent("staging-070", isDirectory: true)
+        let stagedApp = try await AutoUpdater.downloadAndStageUpdate(
+            release: release,
+            stagingRoot: stagingRoot,
+            allowLocalFileURL: true,
+            requireCodeSignature: true
+        )
+
+        // Spawn short-lived live process (0.3s)
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["0.3"]
+        try child.run()
+        let childPID = child.processIdentifier
+        defer {
+            if child.isRunning {
+                child.terminate()
+                child.waitUntilExit()
+            }
+        }
+
+        var didInvokeTerminate = false
+        try AutoUpdater.installAndRelaunch(
+            stagedAppURL: stagedApp,
+            targetAppURL: targetApp,
+            processIdentifier: childPID,
+            relaunch: false,
+            waitTimeoutTenths: 50
+        ) {
+            didInvokeTerminate = true
+        }
+        XCTAssertTrue(didInvokeTerminate)
+
+        // Poll up to 5s until Info.plist updates to 0.7.0 and all temporary updater artifacts are cleaned
+        let deadline = Date().addingTimeInterval(5.0)
+        var updatedVersion: String?
+        var stagingCleaned = false
+        var appsLeftovers: [String] = []
+        var tmpUpdaterFiles: [String] = []
+
+        while Date() < deadline {
+            updatedVersion = try? readBundleVersion(at: targetApp)
+            stagingCleaned = !fm.fileExists(atPath: stagingRoot.path)
+            let appsItems = (try? fm.contentsOfDirectory(atPath: appsDir.path)) ?? []
+            appsLeftovers = appsItems.filter { $0.contains(".rollback-") || $0.hasPrefix(".AetherTransfer-staged-") }
+            let tmpItems = (try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? []
+            tmpUpdaterFiles = tmpItems.filter { $0.hasPrefix("aether-updater-\(childPID)-") }
+
+            if updatedVersion == "0.7.0" && stagingCleaned && appsLeftovers.isEmpty && tmpUpdaterFiles.isEmpty {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        XCTAssertEqual(updatedVersion, "0.7.0")
+        XCTAssertFalse(fm.fileExists(atPath: targetApp.appendingPathComponent("Contents/marker.txt").path))
+        XCTAssertTrue(stagingCleaned, "Expected staging root to be removed")
+        XCTAssertTrue(appsLeftovers.isEmpty, "Unexpected leftover swap artifacts: \(appsLeftovers)")
+        XCTAssertTrue(tmpUpdaterFiles.isEmpty, "Unexpected leftover script/log files: \(tmpUpdaterFiles)")
+    }
 }

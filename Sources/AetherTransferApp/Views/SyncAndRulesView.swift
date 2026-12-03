@@ -12,9 +12,16 @@ struct SoftwareUpdateSheet: View {
         VStack(spacing: 0) {
             // Header
             HStack(spacing: 14) {
-                Image(systemName: "arrow.down.app.fill")
-                    .font(.system(size: 38))
-                    .foregroundStyle(LinearGradient(colors: [Color.accentColor, Color.cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                if let appIcon = NSImage(named: NSImage.applicationIconName) {
+                    Image(nsImage: appIcon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 44, height: 44)
+                } else {
+                    Image(systemName: "arrow.down.app.fill")
+                        .font(.system(size: 38))
+                        .foregroundStyle(LinearGradient(colors: [Color.accentColor, Color.cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L10n.tr("AetherTransfer 软件更新", "AetherTransfer Software Update"))
@@ -147,12 +154,25 @@ struct SoftwareUpdateSheet: View {
                 Spacer()
 
                 switch workspace.updateState {
-                case .idle, .upToDate, .failed:
+                case .idle, .upToDate:
                     Button(L10n.tr("检查更新", "Check for Updates")) {
                         workspace.checkForUpdates(silentIfUpToDate: false)
                     }
                     .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
+
+                case .failed:
+                    HStack(spacing: 8) {
+                        Button(L10n.tr("在访达中显示当前应用", "Reveal App in Finder")) {
+                            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                        }
+
+                        Button(L10n.tr("检查更新", "Check for Updates")) {
+                            workspace.checkForUpdates(silentIfUpToDate: false)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .keyboardShortcut(.defaultAction)
+                    }
 
                 case .checking, .verifying, .installing:
                     EmptyView()
