@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import SwiftUI
 import UserNotifications
 import AetherTransferCore
@@ -166,6 +167,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     // In-App Auto-Updater
     @Published var updateState: UpdateState = .idle
     @Published var showUpdateSheet: Bool = false
+    @Published var isInstallingUpdate: Bool = false
     @Published var autoCheckForUpdates: Bool {
         didSet {
             UserDefaults.standard.set(autoCheckForUpdates, forKey: "com.aethernative.AetherTransfer.autoCheckUpdates")
@@ -608,12 +610,34 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
 
     func installUpdateAndRelaunch() {
         guard case .readyToInstall(let release, let stagedAppURL) = updateState else { return }
+        do {
+            try AutoUpdater.preflightInstallTarget(stagedAppURL: stagedAppURL, targetAppURL: Bundle.main.bundleURL)
+        } catch {
+            updateState = .failed(error.localizedDescription)
+            return
+        }
+
         updateState = .installing(release: release)
         do {
-            try AutoUpdater.installAndRelaunch(stagedAppURL: stagedAppURL) {
-                NSApp.terminate(nil)
+            try AutoUpdater.installAndRelaunch(stagedAppURL: stagedAppURL) { [weak self] in
+                self?.isInstallingUpdate = true
+                self?.showUpdateSheet = false
+                for window in NSApp.windows {
+                    if let sheet = window.attachedSheet {
+                        window.endSheet(sheet)
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    MainActor.assumeIsolated {
+                        NSApp.terminate(nil)
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                    Darwin.exit(0)
+                }
             }
         } catch {
+            isInstallingUpdate = false
             updateState = .failed(error.localizedDescription)
         }
     }

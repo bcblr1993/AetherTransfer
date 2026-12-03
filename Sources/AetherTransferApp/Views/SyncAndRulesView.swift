@@ -12,9 +12,16 @@ struct SoftwareUpdateSheet: View {
         VStack(spacing: 0) {
             // Header
             HStack(spacing: 14) {
-                Image(systemName: "arrow.down.app.fill")
-                    .font(.system(size: 38))
-                    .foregroundStyle(LinearGradient(colors: [Color.accentColor, Color.cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                if let appIcon = NSImage(named: NSImage.applicationIconName) {
+                    Image(nsImage: appIcon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 44, height: 44)
+                } else {
+                    Image(systemName: "arrow.down.app.fill")
+                        .font(.system(size: 38))
+                        .foregroundStyle(LinearGradient(colors: [Color.accentColor, Color.cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L10n.tr("AetherTransfer 软件更新", "AetherTransfer Software Update"))
@@ -147,12 +154,25 @@ struct SoftwareUpdateSheet: View {
                 Spacer()
 
                 switch workspace.updateState {
-                case .idle, .upToDate, .failed:
+                case .idle, .upToDate:
                     Button(L10n.tr("检查更新", "Check for Updates")) {
                         workspace.checkForUpdates(silentIfUpToDate: false)
                     }
                     .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
+
+                case .failed:
+                    HStack(spacing: 8) {
+                        Button(L10n.tr("在访达中显示当前应用", "Reveal App in Finder")) {
+                            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                        }
+
+                        Button(L10n.tr("检查更新", "Check for Updates")) {
+                            workspace.checkForUpdates(silentIfUpToDate: false)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .keyboardShortcut(.defaultAction)
+                    }
 
                 case .checking, .verifying, .installing:
                     EmptyView()
@@ -312,6 +332,8 @@ private enum ModifiedWithinPreset: String, CaseIterable, Identifiable {
 struct SyncSheet: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var store: RulesAndTranscriptStore
+    @ObservedObject private var v7Store: TransmitV7UIStore
+    @ObservedObject private var syncPresetStore = SyncPresetStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var showRulesBar = true
 
@@ -325,6 +347,7 @@ struct SyncSheet: View {
     init(workspace: Workspace) {
         self.workspace = workspace
         self._store = ObservedObject(wrappedValue: workspace.rulesAndTranscriptStore)
+        self._v7Store = ObservedObject(wrappedValue: workspace.v7UIStore)
         let totalOffset = Int(workspace.syncOptions.timeOffsetSeconds.rounded())
         self._offsetHours = State(initialValue: totalOffset / 3600)
         self._offsetMinutes = State(initialValue: (totalOffset % 3600) / 60)
@@ -334,6 +357,25 @@ struct SyncSheet: View {
 
     private var syncApplicableRules: [SkipRule] {
         store.skipRules.filter { $0.scope.appliesToSync }
+    }
+
+    private var presetDraftItems: [SyncPresetDraftItem] {
+        syncPresetStore.presets.map { preset in
+            let server = workspace.profiles.first(where: { $0.id == preset.favoriteServerID })
+            let serverName = server.map { $0.name.isEmpty ? $0.host : $0.name } ?? ""
+            return SyncPresetDraftItem(
+                id: preset.id,
+                name: preset.name,
+                favoriteServerID: preset.favoriteServerID,
+                serverName: serverName,
+                localPath: preset.localPath,
+                remotePath: preset.remotePath,
+                direction: preset.direction,
+                comparisonRule: preset.compareMode,
+                deleteOrphans: preset.deleteOrphans,
+                shortcutsURLString: AutomationURLRouter.automationURL(forPreset: preset).absoluteString
+            )
+        }
     }
 
     private func filteredItems(from plan: SyncPlan) -> [SyncItem] {
@@ -349,13 +391,49 @@ struct SyncSheet: View {
         VStack(spacing: 0) {
             syncHeader
             Divider()
+            SyncPresetsSectionView(
+                presets: presetDraftItems,
+                activePresetID: v7Store.activeSyncPresetID,
+                currentLocalPath: workspace.localPath,
+                currentRemotePath: workspace.remotePath,
+                currentDirection: workspace.syncDirection,
+                axis: .horizontal,
+                onSaveCurrentAsPreset: { name in
+                    _ = workspace.saveCurrentSyncPreset(
+                        name: name,
+                        localPath: workspace.localPath,
+                        remotePath: workspace.remotePath,
+                        direction: workspace.syncDirection,
+                        compareMode: workspace.syncRule,
+                        deleteOrphans: workspace.syncDeleteOrphans,
+                        options: workspace.syncOptions
+                    )
+                },
+                onPreviewAndRun: { draft in
+                    if let preset = syncPresetStore.preset(id: draft.id) {
+                        workspace.launchSyncPreset(preset)
+                    }
+                },
+                onCopyShortcutsURL: { draft in
+                    syncPresetStore.preset(id: draft.id).map {
+                        AutomationURLRouter.automationURL(forPreset: $0).absoluteString
+                    }
+                },
+                onDeletePreset: { draft in
+                    if v7Store.activeSyncPresetID == draft.id {
+                        v7Store.activeSyncPresetID = nil
+                    }
+                    syncPresetStore.delete(id: draft.id)
+                }
+            )
+            Divider()
             syncConfigBar
             Divider()
             syncPlanBody
             Divider()
             syncFooter
         }
-        .frame(width: 840, height: 690)
+        .frame(width: 860, height: 760)
     }
 
     private var syncHeader: some View {
@@ -1078,6 +1156,29 @@ private struct GeneralSettingsTab: View {
                     }
                 }
 
+                Picker(L10n.tr("窗口打开方式", "Startup Behavior"), selection: $filesPrefs.startupBehavior) {
+                    ForEach(StartupBehavior.allCases) { behavior in
+                        Text(behavior.localizedTitle).tag(behavior)
+                    }
+                }
+
+                if filesPrefs.startupBehavior == .autoConnectFavorite {
+                    Picker(L10n.tr("自动连接服务器", "Favorite Server"), selection: $filesPrefs.startupFavoriteServerID) {
+                        Text(L10n.tr("请选择收藏服务器…", "Select a Favorite Server…"))
+                            .tag(Optional<UUID>.none)
+                        ForEach(workspace.profiles) { profile in
+                            Text(profile.name.isEmpty ? profile.host : profile.name)
+                                .tag(Optional(profile.id))
+                        }
+                    }
+                } else if filesPrefs.startupBehavior == .openLastLocalFolder && !filesPrefs.lastLocalPath.isEmpty {
+                    Text(L10n.tr("上次本地目录：\(filesPrefs.lastLocalPath)", "Last local folder: \(filesPrefs.lastLocalPath)"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
                 HStack {
                     TextField(L10n.tr("默认本地起始文件夹", "Default Local Folder"), text: $workspace.defaultLocalPath)
                     Button(L10n.tr("选择…", "Choose…")) {
@@ -1724,6 +1825,44 @@ private struct FilesAndEditorsSettingsTab: View {
         return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
     }
 
+    @ViewBuilder
+    private var builtInEditorPreviewBox: some View {
+        let sampleFont = Font(CodeEditorTextView.resolvedFont(name: filesPrefs.editorFontName, size: filesPrefs.editorFontSize))
+        let indent = String(repeating: " ", count: filesPrefs.editorTabWidth)
+        let lines = [
+            "func sync(remote: String) {",
+            "\(indent)let url = \"https://example.com/assets/app.js\"",
+            "}"
+        ]
+
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L10n.tr("实时预览", "Live Sample"))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if filesPrefs.editorShowLineNumbers {
+                            Text("\(index + 1)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 16, alignment: .trailing)
+                        }
+                        Text(line)
+                            .font(sampleFont)
+                            .lineLimit(filesPrefs.editorWordWrap ? nil : 1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.1)))
+        }
+        .padding(.vertical, 2)
+    }
+
     var body: some View {
         Form {
             Section(L10n.tr("文件操作与安全", "Files & Interaction")) {
@@ -1737,6 +1876,37 @@ private struct FilesAndEditorsSettingsTab: View {
                     L10n.tr("删除文件或文件夹前询问确认", "Ask before deleting files or folders"),
                     isOn: $filesPrefs.askBeforeDeleting
                 )
+            }
+
+            Section(L10n.tr("内置代码编辑器", "Built-in Code Editor")) {
+                Picker(L10n.tr("等宽字体", "Editor Font"), selection: $filesPrefs.editorFontName) {
+                    Text("SF Mono").tag("SF Mono")
+                    Text("Menlo").tag("Menlo")
+                    Text("Monaco").tag("Monaco")
+                    Text("Courier New").tag("Courier New")
+                }
+
+                Stepper(value: $filesPrefs.editorFontSize, in: 10...28, step: 1) {
+                    HStack {
+                        Text(L10n.tr("字体大小", "Font Size"))
+                        Spacer()
+                        Text("\(Int(filesPrefs.editorFontSize.rounded())) pt")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Picker(L10n.tr("Tab 缩进宽度", "Tab Width"), selection: $filesPrefs.editorTabWidth) {
+                    Text("2 \(L10n.tr("空格", "spaces"))").tag(2)
+                    Text("4 \(L10n.tr("空格", "spaces"))").tag(4)
+                    Text("8 \(L10n.tr("空格", "spaces"))").tag(8)
+                }
+
+                Toggle(L10n.tr("自动换行 (Word Wrap)", "Word Wrap"), isOn: $filesPrefs.editorWordWrap)
+
+                Toggle(L10n.tr("显示行号边栏", "Show Line Numbers"), isOn: $filesPrefs.editorShowLineNumbers)
+
+                builtInEditorPreviewBox
             }
 
             Section(L10n.tr("默认外部编辑器", "Default External Editor")) {

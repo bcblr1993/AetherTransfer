@@ -41,6 +41,7 @@ final class TitlebarConfiguratorNSView: NSView {
 // MARK: - Integrated Titlebar Tab Strip (.navigation placement)
 
 struct TitlebarTabStripView: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var workspace: Workspace
     @State private var hoveredTabId: UUID?
 
@@ -169,6 +170,12 @@ struct TitlebarTabStripView: View {
             Button(L10n.tr("复制标签页", "Duplicate Tab")) {
                 workspace.duplicateTab(tab.id)
             }
+            Button(L10n.tr("将标签页移至新窗口", "Move Tab to New Window")) {
+                workspace.moveTabToNewWindow(tab.id) { request in
+                    openWindow(id: "workspace-window", value: request)
+                }
+            }
+            .disabled(!canClose)
             Divider()
             Button(L10n.tr("关闭标签页 (⌘W)", "Close Tab (⌘W)")) {
                 workspace.closeTab(tab.id)
@@ -275,6 +282,14 @@ private struct TitlebarActionMenuButton: View {
                 }
             }
             .disabled(workspace.connectedProfile == nil)
+
+            Divider()
+
+            Button {
+                workspace.openRecursiveSearch()
+            } label: {
+                Label(L10n.tr("递归查找… (⇧⌘F)", "Recursive Find… (⇧⌘F)"), systemImage: "doc.text.magnifyingglass")
+            }
 
             Divider()
 

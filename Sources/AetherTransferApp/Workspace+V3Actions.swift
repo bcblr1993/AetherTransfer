@@ -483,12 +483,12 @@ extension Workspace {
             return
         }
 
-        guard let webURL = siteWebURL(for: entry, remote: true),
+        guard let webURL = webURL(for: entry, remote: true),
               let scheme = webURL.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             self.error = L10n.tr(
-                "当前服务器未配置有效的站点 Web URL (siteURL)，无法在浏览器中预览。",
-                "No valid Site Web URL is configured for this server bookmark."
+                "当前服务器未配置有效的站点 Web URL (siteURL) 或 WebDAV 地址，无法在浏览器中预览。",
+                "No valid Site Web URL or WebDAV endpoint is configured for this server bookmark."
             )
             return
         }
@@ -497,7 +497,7 @@ extension Workspace {
 
     func canPreviewInBrowser(_ entry: FileEntry, remote: Bool) -> Bool {
         if remote {
-            return siteWebURL(for: entry, remote: true) != nil
+            return webURL(for: entry, remote: true) != nil
         }
         guard !entry.isDirectory else { return false }
         let webAndImageExts: Set<String> = [

@@ -1166,8 +1166,12 @@ struct BatchRenameSheet: View {
 // MARK: - Quick Text Editor Sheet
 
 struct QuickEditorSheet: View {
+    private static let maxSyntaxHighlightBytes = 512 * 1024
+
     @ObservedObject var workspace: Workspace
     let context: EditingFileContext
+    @ObservedObject private var filesPrefs = FilesPreferencesStore.shared
+
     @State private var text: String
     @State private var originalContent: String
     @State private var showFindBar: Bool = false
@@ -1176,14 +1180,37 @@ struct QuickEditorSheet: View {
     @State private var caseSensitive: Bool = false
     @State private var selectedEncoding: TextFileEncoding = .utf8
     @State private var showUnsavedCloseConfirm: Bool = false
+
+    @State private var selectedLanguage: CodeLanguage
+    @State private var highlights: [CodeEditorHighlightSpan] = []
+    @State private var highlightTask: Task<Void, Never>?
+    @State private var isSyntaxCapExceeded: Bool = false
+
+    @State private var cursorLine: Int = 1
+    @State private var cursorColumn: Int = 1
+    @State private var wordWrap: Bool
+    @State private var showLineNumbers: Bool
+    @State private var fontSize: Double
+
+    @State private var showGoToLineBar: Bool = false
+    @State private var goToLineInput: String = ""
+    @State private var jumpToLineRequest: Int? = nil
+    @State private var jumpRequestToken: Int = 0
+
     @FocusState private var isFindFieldFocused: Bool
+    @FocusState private var isGoToLineFieldFocused: Bool
 
     init(workspace: Workspace, context: EditingFileContext) {
         self.workspace = workspace
         self.context = context
+        let prefs = FilesPreferencesStore.shared
         self._text = State(initialValue: context.content)
         self._originalContent = State(initialValue: context.content)
         self._selectedEncoding = State(initialValue: context.encoding)
+        self._selectedLanguage = State(initialValue: CodeLanguage.detect(fromFilename: context.name))
+        self._wordWrap = State(initialValue: prefs.editorWordWrap)
+        self._showLineNumbers = State(initialValue: prefs.editorShowLineNumbers)
+        self._fontSize = State(initialValue: prefs.editorFontSize)
     }
 
     private var isDirty: Bool {
@@ -1207,13 +1234,24 @@ struct QuickEditorSheet: View {
     }
 
     private var lineCount: Int {
-        if text.isEmpty { return 0 }
-        return text.components(separatedBy: "\n").count
+        if text.isEmpty { return 1 }
+        var count = 1
+        for scalar in text.unicodeScalars where scalar == "\n" {
+            count += 1
+        }
+        return count
     }
 
     var body: some View {
         VStack(spacing: 0) {
             editorHeaderBar
+            Divider()
+            editorToolStrip
+
+            if showGoToLineBar {
+                Divider()
+                goToLineBar
+            }
 
             if showFindBar {
                 Divider()
@@ -1222,15 +1260,48 @@ struct QuickEditorSheet: View {
 
             Divider()
 
-            TextEditor(text: $text)
-                .font(.system(.body, design: .monospaced))
-                .padding(10)
+            CodeEditorTextView(
+                text: $text,
+                cursorLine: $cursorLine,
+                cursorColumn: $cursorColumn,
+                highlights: highlights,
+                fontName: filesPrefs.editorFontName,
+                fontSize: fontSize,
+                wordWrap: wordWrap,
+                showLineNumbers: showLineNumbers,
+                tabWidth: filesPrefs.editorTabWidth,
+                jumpToLineRequest: jumpToLineRequest,
+                jumpRequestToken: jumpRequestToken,
+                isEditable: !context.isSaving
+            )
 
             Divider()
 
             editorFooterBar
         }
-        .frame(minWidth: 740, minHeight: 540)
+        .frame(minWidth: 820, idealWidth: 920, minHeight: 580, idealHeight: 660)
+        .onAppear {
+            scheduleHighlightRefresh(immediate: true)
+        }
+        .onDisappear {
+            highlightTask?.cancel()
+            highlightTask = nil
+        }
+        .onChange(of: text) { _, _ in
+            scheduleHighlightRefresh(immediate: false)
+        }
+        .onChange(of: selectedLanguage) { _, _ in
+            scheduleHighlightRefresh(immediate: true)
+        }
+        .onChange(of: filesPrefs.editorWordWrap) { _, newValue in
+            wordWrap = newValue
+        }
+        .onChange(of: filesPrefs.editorShowLineNumbers) { _, newValue in
+            showLineNumbers = newValue
+        }
+        .onChange(of: filesPrefs.editorFontSize) { _, newValue in
+            fontSize = newValue
+        }
         .confirmationDialog(
             L10n.tr("是否放弃未保存的更改？", "Discard Unsaved Changes?"),
             isPresented: $showUnsavedCloseConfirm,
@@ -1270,6 +1341,8 @@ struct QuickEditorSheet: View {
                 }
                 Label(context.name, systemImage: "doc.text.fill")
                     .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
 
             Text(context.remote ? L10n.tr("远程服务器文件", "Remote File") : L10n.tr("本地文件", "Local File"))
@@ -1291,6 +1364,25 @@ struct QuickEditorSheet: View {
             }
 
             Spacer()
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    showGoToLineBar.toggle()
+                }
+                if showGoToLineBar {
+                    goToLineInput = "\(cursorLine)"
+                    DispatchQueue.main.async {
+                        isGoToLineFieldFocused = true
+                    }
+                }
+            } label: {
+                Label(L10n.tr("跳至行", "Go to Line"), systemImage: "arrow.right.to.line")
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut("l", modifiers: [.command])
+            .help(L10n.tr("跳至指定行 (⌘L)", "Go to Line (⌘L)"))
+            .accessibilityLabel(L10n.tr("跳至行", "Go to Line"))
 
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) {
@@ -1326,8 +1418,145 @@ struct QuickEditorSheet: View {
             .keyboardShortcut("s", modifiers: [.command])
             .disabled(context.isSaving)
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .background(.ultraThinMaterial)
+    }
+
+    private var editorToolStrip: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 5) {
+                Text(L10n.tr("语法：", "Language:"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Picker(L10n.tr("编程语言", "Language"), selection: $selectedLanguage) {
+                    ForEach(CodeLanguage.allCases) { lang in
+                        Text(lang.localizedTitle).tag(lang)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 130)
+                .accessibilityLabel(L10n.tr("语法语言", "Syntax Language"))
+            }
+
+            Divider()
+                .frame(height: 14)
+
+            Toggle(isOn: $wordWrap) {
+                Label(L10n.tr("自动换行", "Word Wrap"), systemImage: "arrow.turn.down.left")
+                    .font(.caption)
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .help(L10n.tr("切换自动换行", "Toggle Word Wrap"))
+
+            Toggle(isOn: $showLineNumbers) {
+                Label(L10n.tr("行号", "Line Numbers"), systemImage: "list.number")
+                    .font(.caption)
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .help(L10n.tr("显示或隐藏行号边栏", "Toggle Line Numbers"))
+
+            Spacer()
+
+            HStack(spacing: 4) {
+                Button {
+                    adjustFontSize(by: -1)
+                } label: {
+                    Image(systemName: "minus.magnifyingglass")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut("-", modifiers: [.command])
+                .disabled(fontSize <= 10.0)
+                .help(L10n.tr("缩小字体 (⌘-)", "Decrease Font Size (⌘-)"))
+                .accessibilityLabel(L10n.tr("缩小字体", "Decrease Font Size"))
+
+                Button {
+                    fontSize = 13.0
+                } label: {
+                    Text("\(Int(fontSize.rounded())) pt")
+                        .font(.caption2.monospacedDigit())
+                        .frame(minWidth: 36)
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut("0", modifiers: [.command])
+                .help(L10n.tr("重置字号为 13 pt (⌘0)", "Reset Font Size to 13 pt (⌘0)"))
+                .accessibilityLabel(L10n.tr("重置字号", "Reset Font Size"))
+
+                Button {
+                    adjustFontSize(by: 1)
+                } label: {
+                    Image(systemName: "plus.magnifyingglass")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut("+", modifiers: [.command])
+                .disabled(fontSize >= 28.0)
+                .help(L10n.tr("放大字体 (⌘+)", "Increase Font Size (⌘+)"))
+                .accessibilityLabel(L10n.tr("放大字体", "Increase Font Size"))
+
+                // Support Cmd+= without Shift on US keyboards as an alias for Cmd+.
+                Button("") {
+                    adjustFontSize(by: 1)
+                }
+                .keyboardShortcut("=", modifiers: [.command])
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.02))
+    }
+
+    private var goToLineBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.right.to.line")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(L10n.tr("跳至行号：", "Go to Line:"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            TextField("1–\(lineCount)", text: $goToLineInput)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption.monospacedDigit())
+                .frame(width: 96)
+                .focused($isGoToLineFieldFocused)
+                .onSubmit {
+                    submitGoToLine()
+                }
+
+            Button(L10n.tr("跳转", "Go")) {
+                submitGoToLine()
+            }
+            .controlSize(.small)
+            .disabled(parsedTargetLine == nil)
+
+            Text(L10n.tr("共 \(lineCount) 行", "of \(lineCount)"))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+
+            Spacer()
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    showGoToLineBar = false
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.tr("隐藏跳至行栏", "Hide Go to Line Bar"))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.025))
     }
 
     private var findAndReplaceBar: some View {
@@ -1432,7 +1661,21 @@ struct QuickEditorSheet: View {
                 .accessibilityLabel(L10n.tr("文件编码", "Text File Encoding"))
             }
 
+            if isSyntaxCapExceeded {
+                Text(L10n.tr("文件超过 512 KB，已暂停语法着色", "Syntax highlighting paused (>512 KB)"))
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+
             Spacer()
+
+            Text(L10n.tr("第 \(cursorLine) 行, 第 \(cursorColumn) 列", "Line \(cursorLine), Col \(cursorColumn)"))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+
+            Text("·")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
 
             Text(L10n.tr("\(lineCount) 行 · \(text.count) 个字符", "\(lineCount) lines · \(text.count) chars"))
                 .font(.caption2.monospacedDigit())
@@ -1441,6 +1684,68 @@ struct QuickEditorSheet: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(.ultraThinMaterial)
+    }
+
+    private var parsedTargetLine: Int? {
+        let trimmed = goToLineInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let line = Int(trimmed), line >= 1 else { return nil }
+        return min(line, lineCount)
+    }
+
+    private func submitGoToLine() {
+        guard let target = parsedTargetLine else { return }
+        jumpToLineRequest = target
+        jumpRequestToken &+= 1
+        withAnimation(.easeInOut(duration: 0.15)) {
+            showGoToLineBar = false
+        }
+    }
+
+    private func adjustFontSize(by delta: Double) {
+        let updated = min(max(fontSize + delta, 10.0), 28.0)
+        fontSize = updated
+    }
+
+    private func scheduleHighlightRefresh(immediate: Bool) {
+        highlightTask?.cancel()
+        highlightTask = nil
+
+        let currentText = text
+        let language = selectedLanguage
+        let maxBytes = Self.maxSyntaxHighlightBytes
+
+        guard language != .plainText, !currentText.isEmpty else {
+            isSyntaxCapExceeded = false
+            highlights = []
+            return
+        }
+
+        let byteCount = currentText.utf8.count
+        guard byteCount <= maxBytes else {
+            isSyntaxCapExceeded = true
+            highlights = []
+            return
+        }
+
+        isSyntaxCapExceeded = false
+        let delayMs = immediate ? 0 : (byteCount > 32_768 ? 90 : 30)
+        highlightTask = Task {
+            if delayMs > 0 {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+            }
+            guard !Task.isCancelled else { return }
+            let spans = await Task.detached(priority: .userInitiated) {
+                CodeSyntaxHighlighter.tokenize(currentText, language: language, maxByteCount: maxBytes).map {
+                    CodeEditorHighlightSpan(
+                        location: $0.range.location,
+                        length: $0.range.length,
+                        kind: $0.kind.rawValue
+                    )
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            highlights = spans
+        }
     }
 
     private func attemptClose() {

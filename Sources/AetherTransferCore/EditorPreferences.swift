@@ -1,6 +1,25 @@
 import Combine
 import Foundation
 
+public enum StartupBehavior: String, Codable, CaseIterable, Identifiable, Sendable {
+    case showServersLaunchpad
+    case openLastLocalFolder
+    case autoConnectFavorite
+
+    public var id: String { rawValue }
+
+    public var localizedTitle: String {
+        switch self {
+        case .showServersLaunchpad:
+            return L10n.tr("显示服务器启动台", "Show Servers Launchpad")
+        case .openLastLocalFolder:
+            return L10n.tr("打开上次的本地文件夹", "Open Last Local Folder")
+        case .autoConnectFavorite:
+            return L10n.tr("自动连接收藏服务器", "Auto-Connect Favorite Server")
+        }
+    }
+}
+
 @MainActor
 public final class FilesPreferencesStore: ObservableObject {
     public static let shared = FilesPreferencesStore()
@@ -13,6 +32,14 @@ public final class FilesPreferencesStore: ObservableObject {
         static let transferMode = "com.aethernative.AetherTransfer.filesPrefs.transferMode"
         static let notifyOnTransferComplete = "com.aethernative.AetherTransfer.filesPrefs.notifyOnTransferComplete"
         static let playSoundOnTransferComplete = "com.aethernative.AetherTransfer.filesPrefs.playSoundOnTransferComplete"
+        static let startupBehavior = "com.aethernative.AetherTransfer.filesPrefs.startupBehavior"
+        static let startupFavoriteServerID = "com.aethernative.AetherTransfer.filesPrefs.startupFavoriteServerID"
+        static let lastLocalPath = "com.aethernative.AetherTransfer.filesPrefs.lastLocalPath"
+        static let editorFontName = "com.aethernative.AetherTransfer.filesPrefs.editorFontName"
+        static let editorFontSize = "com.aethernative.AetherTransfer.filesPrefs.editorFontSize"
+        static let editorWordWrap = "com.aethernative.AetherTransfer.filesPrefs.editorWordWrap"
+        static let editorShowLineNumbers = "com.aethernative.AetherTransfer.filesPrefs.editorShowLineNumbers"
+        static let editorTabWidth = "com.aethernative.AetherTransfer.filesPrefs.editorTabWidth"
     }
 
     private let userDefaults: UserDefaults
@@ -59,6 +86,66 @@ public final class FilesPreferencesStore: ObservableObject {
         }
     }
 
+    @Published public var startupBehavior: StartupBehavior {
+        didSet {
+            userDefaults.set(startupBehavior.rawValue, forKey: DefaultsKey.startupBehavior)
+        }
+    }
+
+    @Published public var startupFavoriteServerID: UUID? {
+        didSet {
+            if let startupFavoriteServerID {
+                userDefaults.set(startupFavoriteServerID.uuidString, forKey: DefaultsKey.startupFavoriteServerID)
+            } else {
+                userDefaults.removeObject(forKey: DefaultsKey.startupFavoriteServerID)
+            }
+        }
+    }
+
+    @Published public var lastLocalPath: String {
+        didSet {
+            userDefaults.set(lastLocalPath, forKey: DefaultsKey.lastLocalPath)
+        }
+    }
+
+    @Published public var editorFontName: String {
+        didSet {
+            userDefaults.set(editorFontName, forKey: DefaultsKey.editorFontName)
+        }
+    }
+
+    @Published public var editorFontSize: Double {
+        didSet {
+            let clamped = Self.clampEditorFontSize(editorFontSize)
+            if editorFontSize != clamped {
+                editorFontSize = clamped
+            }
+            userDefaults.set(clamped, forKey: DefaultsKey.editorFontSize)
+        }
+    }
+
+    @Published public var editorWordWrap: Bool {
+        didSet {
+            userDefaults.set(editorWordWrap, forKey: DefaultsKey.editorWordWrap)
+        }
+    }
+
+    @Published public var editorShowLineNumbers: Bool {
+        didSet {
+            userDefaults.set(editorShowLineNumbers, forKey: DefaultsKey.editorShowLineNumbers)
+        }
+    }
+
+    @Published public var editorTabWidth: Int {
+        didSet {
+            let clamped = Self.clampEditorTabWidth(editorTabWidth)
+            if editorTabWidth != clamped {
+                editorTabWidth = clamped
+            }
+            userDefaults.set(clamped, forKey: DefaultsKey.editorTabWidth)
+        }
+    }
+
     public init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
 
@@ -94,6 +181,53 @@ public final class FilesPreferencesStore: ObservableObject {
         } else {
             self.playSoundOnTransferComplete = false
         }
+
+        let rawStartup = userDefaults.string(forKey: DefaultsKey.startupBehavior) ?? ""
+        self.startupBehavior = StartupBehavior(rawValue: rawStartup) ?? .showServersLaunchpad
+
+        if let rawFavoriteID = userDefaults.string(forKey: DefaultsKey.startupFavoriteServerID) {
+            self.startupFavoriteServerID = UUID(uuidString: rawFavoriteID)
+        } else {
+            self.startupFavoriteServerID = nil
+        }
+
+        self.lastLocalPath = userDefaults.string(forKey: DefaultsKey.lastLocalPath) ?? ""
+
+        let storedFontName = userDefaults.string(forKey: DefaultsKey.editorFontName)
+        self.editorFontName = (storedFontName?.isEmpty == false) ? storedFontName! : "SF Mono"
+
+        if userDefaults.object(forKey: DefaultsKey.editorFontSize) != nil {
+            self.editorFontSize = Self.clampEditorFontSize(userDefaults.double(forKey: DefaultsKey.editorFontSize))
+        } else {
+            self.editorFontSize = 13.0
+        }
+
+        if userDefaults.object(forKey: DefaultsKey.editorWordWrap) != nil {
+            self.editorWordWrap = userDefaults.bool(forKey: DefaultsKey.editorWordWrap)
+        } else {
+            self.editorWordWrap = true
+        }
+
+        if userDefaults.object(forKey: DefaultsKey.editorShowLineNumbers) != nil {
+            self.editorShowLineNumbers = userDefaults.bool(forKey: DefaultsKey.editorShowLineNumbers)
+        } else {
+            self.editorShowLineNumbers = true
+        }
+
+        if userDefaults.object(forKey: DefaultsKey.editorTabWidth) != nil {
+            self.editorTabWidth = Self.clampEditorTabWidth(userDefaults.integer(forKey: DefaultsKey.editorTabWidth))
+        } else {
+            self.editorTabWidth = 4
+        }
+    }
+
+    private nonisolated static func clampEditorFontSize(_ value: Double) -> Double {
+        guard value.isFinite else { return 13.0 }
+        return min(max(value, 10.0), 28.0)
+    }
+
+    private nonisolated static func clampEditorTabWidth(_ value: Int) -> Int {
+        min(max(value, 2), 8)
     }
 
     public func preferredEditorURL(for filename: String) -> URL? {

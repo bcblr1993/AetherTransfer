@@ -796,13 +796,19 @@ extension Workspace {
             return
         }
 
+        let redactedURL = AutomationURLRouter.redactedURLString(url)
         rulesAndTranscriptStore.appendTranscript(
             for: connectedProfile,
             category: .command,
-            message: "Open URL: \(url.absoluteString)"
+            message: "Open URL: \(redactedURL)"
         )
 
         do {
+            if let automationAction = try AutomationURLRouter.parse(url) {
+                handleAutomationAction(automationAction)
+                return
+            }
+
             let command = try AetherURLCommand.parse(url, savedProfiles: profiles)
             switch command {
             case .upload(let profileId, let targetRemotePath, let localURLs):

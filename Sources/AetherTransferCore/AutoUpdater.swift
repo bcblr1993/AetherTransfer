@@ -11,6 +11,8 @@ public enum AutoUpdateError: Error, LocalizedError, Sendable, Equatable {
     case extractionFailed(String)
     case invalidAppBundle(String)
     case codeSignatureInvalid(String)
+    case appTranslocated(String)
+    case targetNotWritable(String)
     case installationFailed(String)
 
     public var errorDescription: String? {
@@ -32,6 +34,12 @@ public enum AutoUpdateError: Error, LocalizedError, Sendable, Equatable {
             return L10n.tr("更新包内的应用程序包无效：\(detail)", "Invalid application bundle in update archive: \(detail)")
         case .codeSignatureInvalid(let detail):
             return L10n.tr("更新包代码签名校验未通过：\(detail)", "Update bundle code signature verification failed: \(detail)")
+        case .appTranslocated(let path):
+            return L10n.tr("应用当前正在受限的随机隔离路径（App Translocation）中运行（\(path)），无法原地替换。请先将 AetherTransfer.app 拖入「应用程序」文件夹后重新打开再更新。",
+                           "AetherTransfer is running from an App Translocation path (\(path)) and cannot update in place. Move AetherTransfer.app into /Applications, relaunch it, and try again.")
+        case .targetNotWritable(let path):
+            return L10n.tr("当前应用安装位置不可写（\(path)），无法完成原地更新。请将 AetherTransfer.app 移至当前用户可写目录（如 /Applications 或 ~/Applications），或点击下方按钮在访达中显示当前应用。",
+                           "The current application location is not writable (\(path)). Move AetherTransfer.app to a writable directory (such as /Applications or ~/Applications), or reveal the app in Finder.")
         case .installationFailed(let detail):
             return L10n.tr("安装更新失败：\(detail)", "Failed to install update: \(detail)")
         }
@@ -506,17 +514,87 @@ public enum AutoUpdater {
         }
     }
 
-    /// Generates an atomic shell script that waits for the running process to exit, swaps the `.app` bundle, and relaunches.
+    /// Validates staged and target `.app` bundles before attempting an in-place swap.
+    public static func preflightInstallTarget(stagedAppURL: URL, targetAppURL: URL) throws {
+        guard targetAppURL.pathExtension.lowercased() == "app" else {
+            throw AutoUpdateError.installationFailed(
+                L10n.tr("当前进程未从标准 .app 包运行（路径：\(targetAppURL.path)），请使用打包后的 AetherTransfer.app 执行应用内更新。",
+                        "Current process is not running from a .app bundle (\(targetAppURL.path)). Please run from AetherTransfer.app to install updates.")
+            )
+        }
+
+        if targetAppURL.path.contains("/AppTranslocation/") {
+            throw AutoUpdateError.appTranslocated(targetAppURL.path)
+        }
+
+        let fm = FileManager.default
+        var stagedIsDir: ObjCBool = false
+        guard stagedAppURL.pathExtension.lowercased() == "app",
+              fm.fileExists(atPath: stagedAppURL.path, isDirectory: &stagedIsDir),
+              stagedIsDir.boolValue else {
+            throw AutoUpdateError.installationFailed(
+                L10n.tr("已暂存的更新包不存在或无效（路径：\(stagedAppURL.path)）。",
+                        "Staged update bundle is missing or invalid (\(stagedAppURL.path)).")
+            )
+        }
+
+        let parentDir = targetAppURL.deletingLastPathComponent()
+        var parentIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: parentDir.path, isDirectory: &parentIsDir), parentIsDir.boolValue else {
+            throw AutoUpdateError.targetNotWritable(parentDir.path)
+        }
+
+        if let values = try? parentDir.resourceValues(forKeys: [.volumeIsReadOnlyKey]),
+           values.volumeIsReadOnly == true {
+            throw AutoUpdateError.targetNotWritable(parentDir.path)
+        }
+
+        guard Darwin.access(parentDir.path, W_OK) == 0 else {
+            throw AutoUpdateError.targetNotWritable(parentDir.path)
+        }
+
+        if fm.fileExists(atPath: targetAppURL.path) {
+            if let targetValues = try? targetAppURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]),
+               targetValues.volumeIsReadOnly == true {
+                throw AutoUpdateError.targetNotWritable(targetAppURL.path)
+            }
+            guard Darwin.access(targetAppURL.path, W_OK) == 0 else {
+                throw AutoUpdateError.targetNotWritable(targetAppURL.path)
+            }
+        }
+    }
+
+    /// Generates an atomic shell script that waits for the running process to exit, stages onto the target filesystem with `ditto`, swaps the `.app` bundle, cleans up artifacts, and optionally relaunches.
     public static func generateRelaunchScript(
         stagedAppURL: URL,
         targetAppURL: URL,
         processIdentifier: Int32,
-        relaunch: Bool = true
+        relaunch: Bool = true,
+        waitTimeoutTenths: Int = 300,
+        scriptPath: URL? = nil,
+        logPath: URL? = nil
     ) -> String {
+        let targetDir = targetAppURL.deletingLastPathComponent()
+        let siblingURL = targetDir.appendingPathComponent(".AetherTransfer-staged-\(processIdentifier).app")
+
+        let stagedParent = stagedAppURL.deletingLastPathComponent()
+        let candidateStagingRoot = stagedParent.lastPathComponent == "unpacked"
+            ? stagedParent.deletingLastPathComponent()
+            : stagedAppURL
+        let normalizedTargetParent = targetDir.standardizedFileURL.path
+        let normalizedCandidate = candidateStagingRoot.standardizedFileURL.path
+        let stagingRootPath = (normalizedTargetParent == normalizedCandidate || normalizedTargetParent.hasPrefix(normalizedCandidate + "/"))
+            ? stagedAppURL.path
+            : candidateStagingRoot.path
+
         let stagedEscaped = ShellEscape.singleQuoted(stagedAppURL.path)
         let targetEscaped = ShellEscape.singleQuoted(targetAppURL.path)
+        let siblingEscaped = ShellEscape.singleQuoted(siblingURL.path)
         let backupEscaped = ShellEscape.singleQuoted(targetAppURL.path + ".rollback-\(processIdentifier)")
-        let stagingRootEscaped = ShellEscape.singleQuoted(stagedAppURL.deletingLastPathComponent().deletingLastPathComponent().path)
+        let stagingRootEscaped = ShellEscape.singleQuoted(stagingRootPath)
+        let scriptPathEscaped = ShellEscape.singleQuoted(scriptPath?.path ?? "")
+        let logPathEscaped = ShellEscape.singleQuoted(logPath?.path ?? "")
+        let maxAttempts = max(1, waitTimeoutTenths)
         let openCmd = relaunch ? "/usr/bin/open -n \(targetEscaped)" : ":"
 
         return """
@@ -525,30 +603,66 @@ public enum AutoUpdater {
         PID=\(processIdentifier)
         STAGED=\(stagedEscaped)
         TARGET=\(targetEscaped)
+        SIBLING=\(siblingEscaped)
         BACKUP=\(backupEscaped)
         STAGING_ROOT=\(stagingRootEscaped)
+        SCRIPT_PATH=\(scriptPathEscaped)
+        LOG_PATH=\(logPathEscaped)
+        MAX_ATTEMPTS=\(maxAttempts)
 
-        # Wait up to 15 seconds for the current app process to exit
+        if [ -n "$LOG_PATH" ]; then
+            exec >>"$LOG_PATH" 2>&1
+        fi
+
+        echo "[updater] Waiting for PID $PID before swapping $TARGET"
+
         ATTEMPTS=0
         while kill -0 "$PID" 2>/dev/null; do
             ATTEMPTS=$((ATTEMPTS + 1))
-            if [ "$ATTEMPTS" -ge 150 ]; then
-                break
+            if [ "$ATTEMPTS" -gt "$MAX_ATTEMPTS" ]; then
+                echo "[updater] ERROR: Process $PID did not exit within $MAX_ATTEMPTS tenths of a second; aborting update without modifying $TARGET"
+                exit 2
             fi
             sleep 0.1
         done
 
-        rm -rf "$BACKUP"
-        if [ -d "$TARGET" ]; then
-            mv "$TARGET" "$BACKUP"
+        if [ ! -d "$STAGED" ]; then
+            echo "[updater] ERROR: Staged application bundle not found at $STAGED; aborting"
+            exit 1
         fi
 
-        if mv "$STAGED" "$TARGET"; then
+        rm -rf "$SIBLING"
+        if ! /usr/bin/ditto "$STAGED" "$SIBLING"; then
+            echo "[updater] ERROR: Failed staging bundle onto target filesystem via ditto; aborting without modifying $TARGET"
+            rm -rf "$SIBLING" 2>/dev/null || true
+            exit 1
+        fi
+
+        rm -rf "$BACKUP"
+        if [ -d "$TARGET" ]; then
+            if ! mv "$TARGET" "$BACKUP"; then
+                echo "[updater] ERROR: Failed moving existing $TARGET to backup $BACKUP"
+                rm -rf "$SIBLING" 2>/dev/null || true
+                exit 1
+            fi
+        fi
+
+        if mv "$SIBLING" "$TARGET"; then
             rm -rf "$BACKUP"
             /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-            rm -rf "$STAGING_ROOT" 2>/dev/null || true
+            if [ -n "$STAGING_ROOT" ]; then
+                rm -rf "$STAGING_ROOT" 2>/dev/null || true
+            fi
+            if [ -n "$SCRIPT_PATH" ]; then
+                rm -f "$SCRIPT_PATH" 2>/dev/null || true
+            fi
+            if [ -n "$LOG_PATH" ]; then
+                rm -f "$LOG_PATH" 2>/dev/null || true
+            fi
             \(openCmd)
         else
+            echo "[updater] ERROR: Failed moving $SIBLING into $TARGET; rolling back to $BACKUP"
+            rm -rf "$SIBLING" 2>/dev/null || true
             if [ -d "$BACKUP" ] && [ ! -d "$TARGET" ]; then
                 mv "$BACKUP" "$TARGET"
             fi
@@ -560,35 +674,48 @@ public enum AutoUpdater {
     public static func installAndRelaunch(
         stagedAppURL: URL,
         targetAppURL: URL? = nil,
+        processIdentifier: Int32 = getpid(),
         relaunch: Bool = true,
+        waitTimeoutTenths: Int = 300,
         terminateApp: () -> Void
     ) throws {
         let destinationURL = targetAppURL ?? Bundle.main.bundleURL
-        guard destinationURL.pathExtension == "app" else {
-            throw AutoUpdateError.installationFailed(
-                L10n.tr("当前进程未从标准 .app 包运行（路径：\(destinationURL.path)），请使用打包后的 AetherTransfer.app 执行应用内更新。",
-                        "Current process is not running from a .app bundle (\(destinationURL.path)). Please run from AetherTransfer.app to install updates.")
-            )
-        }
+        try preflightInstallTarget(stagedAppURL: stagedAppURL, targetAppURL: destinationURL)
 
-        let pid = getpid()
+        let fm = FileManager.default
+        let token = "\(processIdentifier)-\(UUID().uuidString)"
+        let scriptURL = fm.temporaryDirectory.appendingPathComponent("aether-updater-\(token).sh")
+        let logURL = fm.temporaryDirectory.appendingPathComponent("aether-updater-\(token).log")
+
         let scriptContent = generateRelaunchScript(
             stagedAppURL: stagedAppURL,
             targetAppURL: destinationURL,
-            processIdentifier: pid,
-            relaunch: relaunch
+            processIdentifier: processIdentifier,
+            relaunch: relaunch,
+            waitTimeoutTenths: waitTimeoutTenths,
+            scriptPath: scriptURL,
+            logPath: logURL
         )
 
-        let scriptURL = FileManager.default.temporaryDirectory.appendingPathComponent("aether-updater-\(pid)-\(UUID().uuidString).sh")
         try scriptContent.data(using: .utf8)?.write(to: scriptURL, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+        fm.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = [scriptURL.path]
+        process.arguments = ["-c", "nohup /bin/sh \"$1\" </dev/null >>\"$2\" 2>&1 &", "sh", scriptURL.path, logURL.path]
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
+        process.waitUntilExit()
+
+        guard process.terminationStatus == 0 else {
+            throw AutoUpdateError.installationFailed(
+                L10n.tr("无法启动独立更新进程（退出码 \(process.terminationStatus)）。",
+                        "Failed to launch detached updater helper (exit status \(process.terminationStatus)).")
+            )
+        }
 
         terminateApp()
     }

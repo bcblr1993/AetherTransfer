@@ -316,6 +316,7 @@ private struct LaunchpadServerGlyph: View {
 }
 
 struct ServersLaunchpadView: View {
+    @Environment(\.openWindow) private var openWindow
     var workspace: Workspace?
     @Binding var showConnect: Bool
     var externalSearchQuery: String
@@ -1161,11 +1162,27 @@ struct ServersLaunchpadView: View {
                 workspace.connectSavedInNewTab(profile)
             }
         }
+        Button(L10n.tr("在新窗口中打开", "Open in New Window")) {
+            selectBookmark(profile)
+            openWindow(
+                id: "workspace-window",
+                value: WindowLaunchRequest(
+                    favoriteServerID: profile.id,
+                    initialRemotePath: profile.initialPath
+                )
+            )
+        }
         Button(L10n.tr("编辑…", "Edit…")) {
             editBookmark(profile)
         }
-        Button(L10n.tr("复制", "Duplicate")) {
+        Button(L10n.tr("复制服务器", "Duplicate Server")) {
             duplicateBookmark(profile)
+        }
+        Button(L10n.tr("复制自动化 URL", "Copy Automation URL")) {
+            let url = AutomationURLRouter.automationURL(forServer: profile)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+            workspace?.flashNotice(L10n.tr("已复制自动化连接 URL", "Copied automation URL"))
         }
 
         Menu(L10n.tr("颜色标签", "Color Tag")) {
@@ -1512,7 +1529,7 @@ struct ServersLaunchpadView: View {
     }
 
     private func duplicateBookmark(_ profile: ServerProfile) {
-        workspace?.duplicateProfile(profile)
+        workspace?.duplicateServer(profile)
     }
 
     private func exportDroplet(_ profile: ServerProfile) {

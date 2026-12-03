@@ -23,15 +23,19 @@ final class OutlineFileNode: NSObject {
 struct OutlineFileActionCallbacks {
     var transferOppositeTitle: String?
     var canTransferOpposite: Bool
+    var canTransferWithoutRules: Bool
     var canCopyURL: Bool
     var canDuplicate: Bool
     var showHidden: Bool
 
     var onTransferOpposite: (([FileEntry]) -> Void)?
+    var onTransferWithoutRules: (([FileEntry]) -> Void)?
     var onQuickLook: ((FileEntry) -> Void)?
     var onOpenOrEdit: ((FileEntry) -> Void)?
     var onEditBuiltIn: ((FileEntry) -> Void)?
     var onExternalEdit: ((FileEntry) -> Void)?
+    var canPreviewInBrowser: ((FileEntry) -> Bool)?
+    var onPreviewInBrowser: ((FileEntry) -> Void)?
     var onNewFolder: ((String?) -> Void)?
     var onNewFile: ((String?) -> Void)?
     var onRename: ((FileEntry) -> Void)?
@@ -41,11 +45,14 @@ struct OutlineFileActionCallbacks {
     var onOpenWithDefaultApp: (([FileEntry]) -> Void)?
     var onCopyPath: ((FileEntry) -> Void)?
     var onCopyURL: ((FileEntry) -> Void)?
+    var canCopyWebURL: ((FileEntry) -> Bool)?
+    var onCopyWebURL: ((FileEntry) -> Void)?
     var onGetInfo: ((FileEntry) -> Void)?
     var onDelete: (([FileEntry]) -> Void)?
     var onRefresh: (() -> Void)?
     var onToggleHiddenFiles: (() -> Void)?
     var onPinFolderToPlaces: ((FileEntry?, String) -> Void)?
+    var onRecursiveSearchFolder: ((String) -> Void)?
     var canCompare: (([FileEntry]) -> Bool)?
     var onCompare: (([FileEntry]) -> Void)?
     var applicationsForEntries: (([FileEntry]) -> [URL])?
@@ -59,14 +66,18 @@ struct OutlineFileActionCallbacks {
     init(
         transferOppositeTitle: String? = nil,
         canTransferOpposite: Bool = true,
+        canTransferWithoutRules: Bool = false,
         canCopyURL: Bool = false,
         canDuplicate: Bool = true,
         showHidden: Bool = false,
         onTransferOpposite: (([FileEntry]) -> Void)? = nil,
+        onTransferWithoutRules: (([FileEntry]) -> Void)? = nil,
         onQuickLook: ((FileEntry) -> Void)? = nil,
         onOpenOrEdit: ((FileEntry) -> Void)? = nil,
         onEditBuiltIn: ((FileEntry) -> Void)? = nil,
         onExternalEdit: ((FileEntry) -> Void)? = nil,
+        canPreviewInBrowser: ((FileEntry) -> Bool)? = nil,
+        onPreviewInBrowser: ((FileEntry) -> Void)? = nil,
         onNewFolder: ((String?) -> Void)? = nil,
         onNewFile: ((String?) -> Void)? = nil,
         onRename: ((FileEntry) -> Void)? = nil,
@@ -76,11 +87,14 @@ struct OutlineFileActionCallbacks {
         onOpenWithDefaultApp: (([FileEntry]) -> Void)? = nil,
         onCopyPath: ((FileEntry) -> Void)? = nil,
         onCopyURL: ((FileEntry) -> Void)? = nil,
+        canCopyWebURL: ((FileEntry) -> Bool)? = nil,
+        onCopyWebURL: ((FileEntry) -> Void)? = nil,
         onGetInfo: ((FileEntry) -> Void)? = nil,
         onDelete: (([FileEntry]) -> Void)? = nil,
         onRefresh: (() -> Void)? = nil,
         onToggleHiddenFiles: (() -> Void)? = nil,
         onPinFolderToPlaces: ((FileEntry?, String) -> Void)? = nil,
+        onRecursiveSearchFolder: ((String) -> Void)? = nil,
         canCompare: (([FileEntry]) -> Bool)? = nil,
         onCompare: (([FileEntry]) -> Void)? = nil,
         applicationsForEntries: (([FileEntry]) -> [URL])? = nil,
@@ -93,14 +107,18 @@ struct OutlineFileActionCallbacks {
     ) {
         self.transferOppositeTitle = transferOppositeTitle
         self.canTransferOpposite = canTransferOpposite
+        self.canTransferWithoutRules = canTransferWithoutRules
         self.canCopyURL = canCopyURL
         self.canDuplicate = canDuplicate
         self.showHidden = showHidden
         self.onTransferOpposite = onTransferOpposite
+        self.onTransferWithoutRules = onTransferWithoutRules
         self.onQuickLook = onQuickLook
         self.onOpenOrEdit = onOpenOrEdit
         self.onEditBuiltIn = onEditBuiltIn
         self.onExternalEdit = onExternalEdit
+        self.canPreviewInBrowser = canPreviewInBrowser
+        self.onPreviewInBrowser = onPreviewInBrowser
         self.onNewFolder = onNewFolder
         self.onNewFile = onNewFile
         self.onRename = onRename
@@ -110,11 +128,14 @@ struct OutlineFileActionCallbacks {
         self.onOpenWithDefaultApp = onOpenWithDefaultApp
         self.onCopyPath = onCopyPath
         self.onCopyURL = onCopyURL
+        self.canCopyWebURL = canCopyWebURL
+        self.onCopyWebURL = onCopyWebURL
         self.onGetInfo = onGetInfo
         self.onDelete = onDelete
         self.onRefresh = onRefresh
         self.onToggleHiddenFiles = onToggleHiddenFiles
         self.onPinFolderToPlaces = onPinFolderToPlaces
+        self.onRecursiveSearchFolder = onRecursiveSearchFolder
         self.canCompare = canCompare
         self.onCompare = onCompare
         self.applicationsForEntries = applicationsForEntries
@@ -1160,6 +1181,18 @@ extension OutlineFileTableView {
                     menu.addItem(item)
                 }
 
+                if callbacks.canTransferWithoutRules, let onTransferNoRules = callbacks.onTransferWithoutRules {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("忽略规则直接传输", "Transfer Without Rules")) {
+                        onTransferNoRules([entry])
+                    })
+                }
+
+                if callbacks.canPreviewInBrowser?(entry) == true, let onPreviewBrowser = callbacks.onPreviewInBrowser {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("在浏览器中预览", "Preview in Browser")) {
+                        onPreviewBrowser(entry)
+                    })
+                }
+
                 if let onQuickLook = callbacks.onQuickLook {
                     menu.addItem(OutlineClosureMenuItem(title: L10n.tr("快速查看 (Quick Look)", "Quick Look")) {
                         onQuickLook(entry)
@@ -1236,8 +1269,14 @@ extension OutlineFileTableView {
                 }
 
                 if entry.isDirectory, let onPin = callbacks.onPinFolderToPlaces {
-                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("固定到常用位置", "Pin Folder to Places")) {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("添加到常用位置", "Add to Places")) {
                         onPin(entry, entry.path)
+                    })
+                }
+
+                if entry.isDirectory, let onRecursiveSearch = callbacks.onRecursiveSearchFolder {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("在文件夹中递归查找…", "Recursive Search in Folder…")) {
+                        onRecursiveSearch(entry.path)
                     })
                 }
 
@@ -1268,6 +1307,11 @@ extension OutlineFileTableView {
                         onCopyURL(entry)
                     })
                 }
+                if callbacks.canCopyWebURL?(entry) == true, let onCopyWebURL = callbacks.onCopyWebURL {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("复制 Web URL", "Copy Web URL")) {
+                        onCopyWebURL(entry)
+                    })
+                }
                 if let onGetInfo = callbacks.onGetInfo {
                     menu.addItem(OutlineClosureMenuItem(title: L10n.tr("显示简介", "Get Info")) {
                         onGetInfo(entry)
@@ -1289,6 +1333,11 @@ extension OutlineFileTableView {
                     }
                     item.isEnabled = callbacks.canTransferOpposite
                     menu.addItem(item)
+                }
+                if callbacks.canTransferWithoutRules, let onTransferNoRules = callbacks.onTransferWithoutRules {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("忽略规则直接传输 (\(targets.count))", "Transfer Without Rules (\(targets.count))")) {
+                        onTransferNoRules(targets)
+                    })
                 }
                 if let onMove = callbacks.onMove {
                     menu.addItem(OutlineClosureMenuItem(title: L10n.tr("移动所选 \(targets.count) 项…", "Move \(targets.count) Items…")) {
@@ -1341,8 +1390,13 @@ extension OutlineFileTableView {
                     })
                 }
                 if let onPin = callbacks.onPinFolderToPlaces {
-                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("将当前目录固定到常用位置", "Pin Current Folder to Places")) {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("将当前文件夹添加到常用位置", "Add to Places")) {
                         onPin(nil, rootPath)
+                    })
+                }
+                if let onRecursiveSearch = callbacks.onRecursiveSearchFolder {
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("在此文件夹中递归查找…", "Recursive Search in Folder…")) {
+                        onRecursiveSearch(rootPath)
                     })
                 }
             }
