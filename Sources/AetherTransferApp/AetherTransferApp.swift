@@ -6,10 +6,58 @@ import AetherTransferCore
 final class AetherAppDelegate: NSObject, NSApplicationDelegate {
     var onDockOpenFiles: (([URL]) -> Void)?
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let bundleID = Bundle.main.bundleIdentifier ?? AutoUpdater.expectedBundleIdentifier
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        let replacingPID = AutoUpdater.parseReplacingPID()
+        let selfVersion = AutoUpdater.currentAppVersion()
+        let selfBuild = AutoUpdater.currentBuildNumber()
+        let runningPeers = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+
+        var terminatedPeer = false
+        for peer in runningPeers where peer.processIdentifier != selfPID {
+            let peerBundleURL = peer.bundleURL
+            let peerBundleExists = peerBundleURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            let peerInfo = peerBundleURL.flatMap { Self.readBundleInfoDictionary(at: $0) }
+            let peerVersion = peerInfo?["CFBundleShortVersionString"] as? String
+            let peerBuild = peerInfo?["CFBundleVersion"] as? String
+
+            if AutoUpdater.shouldTerminatePeerInstance(
+                peerPID: peer.processIdentifier,
+                selfPID: selfPID,
+                replacingPID: replacingPID,
+                peerBundleExists: peerBundleExists,
+                peerVersion: peerVersion,
+                selfVersion: selfVersion,
+                peerBuild: peerBuild,
+                selfBuild: selfBuild
+            ) {
+                terminatedPeer = true
+                peer.terminate()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    if !peer.isTerminated {
+                        peer.forceTerminate()
+                    }
+                }
+            }
+        }
+
+        if terminatedPeer {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         let fileURLs = urls.filter { $0.isFileURL }
         guard !fileURLs.isEmpty else { return }
         onDockOpenFiles?(fileURLs)
+    }
+
+    private static func readBundleInfoDictionary(at bundleURL: URL) -> [String: Any]? {
+        let infoPlistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: infoPlistURL) else { return nil }
+        return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
     }
 }
 

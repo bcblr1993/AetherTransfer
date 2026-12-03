@@ -1116,8 +1116,8 @@ struct NetworkProxySettingsSection: View {
             )
             .disabled(!draft.enabled)
 
-            SecureField(
-                L10n.tr("密码（钥匙串加密存储）", "Password (Keychain)"),
+            RevealableSecureField(
+                title: L10n.tr("密码（钥匙串加密存储）", "Password (Keychain)"),
                 text: $draft.password,
                 prompt: Text(L10n.tr("安全存入 macOS Keychain", "Stored securely in macOS Keychain"))
             )
