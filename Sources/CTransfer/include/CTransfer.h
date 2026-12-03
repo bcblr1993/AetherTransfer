@@ -37,6 +37,7 @@ int at_set_ssh_agent(ATRequest *request, int enabled);
 int at_set_ftps_explicit(ATRequest *request, int enabled);
 int at_set_ascii_mode(ATRequest *request, int enabled);
 int at_set_ftp_active(ATRequest *request, int enabled);
+int at_set_ftp_use_epsv(ATRequest *request, int enabled);
 int at_set_connect_timeout(ATRequest *request, int seconds);
 int at_set_proxy_options(ATRequest *request, const ct_proxy_options_t *options);
 int64_t at_file_size(ATRequest *request);

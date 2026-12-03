@@ -94,6 +94,21 @@ public struct RemoteClient: RemoteTransport, Sendable {
         protocolKind == .ftp || protocolKind == .ftps || protocolKind == .ftpsExplicit
     }
 
+    public static func shouldRetryFTPWithPASV(curlCode: Int32) -> Bool {
+        switch curlCode {
+        case 7,   // CURLE_COULDNT_CONNECT
+             11,  // CURLE_FTP_WEIRD_PASS_REPLY
+             14,  // CURLE_FTP_WEIRD_227_FORMAT
+             15,  // CURLE_FTP_CANT_GET_HOST
+             52,  // CURLE_GOT_NOTHING
+             55,  // CURLE_SEND_ERROR
+             56:  // CURLE_RECV_ERROR
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Resolves whether ASCII text transfer mode should be enabled for a given filename on FTP-family protocols.
     public func shouldUseAsciiTransfer(forFilename filename: String, transferModeOverride: TransferMode? = nil) -> Bool {
         guard Self.isFTPFamily(profile.protocolKind) else { return false }
@@ -238,7 +253,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
         offset: Int64? = nil,
         rangeEnd: Int64 = -1,
         expectedTotal: Int64 = -1,
-        resolvedProxy: (config: NetworkProxyConfig, password: String)? = nil
+        resolvedProxy: (config: NetworkProxyConfig, password: String)? = nil,
+        useEPSV: Bool = true
     ) throws -> OpaquePointer {
         let url = try profile.url(path: path, directory: directory)
         let request = url.withCString { url in profile.username.withCString { user in credentials.password.withCString { password in
@@ -269,11 +285,19 @@ public struct RemoteClient: RemoteTransport, Sendable {
             at_destroy(request)
             throw TransferError.remote(L10n.tr("无法配置连接超时。", "Unable to configure connection timeout."))
         }
-        if Self.isFTPFamily(profile.protocolKind) && !profile.ftpPassiveMode {
-            let activeResult = at_set_ftp_active(request, 1)
-            guard activeResult == 0 else {
-                at_destroy(request)
-                throw TransferError.remote(L10n.tr("无法启用主动 FTP 模式。", "Unable to enable Active FTP mode."))
+        if Self.isFTPFamily(profile.protocolKind) {
+            if !profile.ftpPassiveMode {
+                let activeResult = at_set_ftp_active(request, 1)
+                guard activeResult == 0 else {
+                    at_destroy(request)
+                    throw TransferError.remote(L10n.tr("无法启用主动 FTP 模式。", "Unable to enable Active FTP mode."))
+                }
+            } else {
+                let epsvResult = at_set_ftp_use_epsv(request, useEPSV ? 1 : 0)
+                guard epsvResult == 0 else {
+                    at_destroy(request)
+                    throw TransferError.remote(L10n.tr("无法配置 FTP 被动模式选项。", "Unable to configure FTP passive mode options."))
+                }
             }
         }
         if Self.isFTPFamily(profile.protocolKind) && (mode == 1 || mode == 2), let transferFilename {
@@ -310,6 +334,7 @@ public struct RemoteClient: RemoteTransport, Sendable {
         offset: Int64? = nil,
         rangeEnd: Int64 = -1,
         expectedTotal: Int64 = -1,
+        useEPSV: Bool = true,
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws -> String {
         try await performWithMetadata(
@@ -322,6 +347,7 @@ public struct RemoteClient: RemoteTransport, Sendable {
             offset: offset,
             rangeEnd: rangeEnd,
             expectedTotal: expectedTotal,
+            useEPSV: useEPSV,
             progress: progress
         ).output
     }
@@ -336,6 +362,7 @@ public struct RemoteClient: RemoteTransport, Sendable {
         offset: Int64? = nil,
         rangeEnd: Int64 = -1,
         expectedTotal: Int64 = -1,
+        useEPSV: Bool = true,
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws -> (output: String, fileTime: Int64) {
         try Task.checkCancellation()
@@ -349,11 +376,12 @@ public struct RemoteClient: RemoteTransport, Sendable {
             offset: offset,
             rangeEnd: rangeEnd,
             expectedTotal: expectedTotal,
-            resolvedProxy: resolvedProxy
+            resolvedProxy: resolvedProxy,
+            useEPSV: useEPSV
         )
         let box = RequestBox(pointer: request, callback: progress)
-        return try await withTaskCancellationHandler {
-            try await Task.detached {
+        let outcome = await withTaskCancellationHandler {
+            await Task.detached { () -> (code: Int32, output: String, fileTime: Int64, hostKey: String, rawError: String) in
                 let context = Unmanaged.passUnretained(box).toOpaque()
                 let code = local.withCString { local in commands.withCString { commands in
                     at_perform(box.pointer, mode, local, commands, { context, completed, total in
@@ -362,20 +390,39 @@ public struct RemoteClient: RemoteTransport, Sendable {
                             TransferProgress(completed: completed, total: total))
                     }, context)
                 }}
-                if code == 42 { throw CancellationError() }
-                if code != 0 {
-                    let key = String(cString: at_host_key(box.pointer))
-                    if !key.isEmpty && key != profile.trustedHostKey {
-                        throw TransferError.hostKeyRequired(key: key, changed: profile.trustedHostKey != nil)
-                    }
-                    let rawError = String(cString: at_error(box.pointer))
-                    throw TransferError.remote(Self.sanitizeErrorMessage(rawError, proxyPassword: proxySecret))
-                }
+                let key = String(cString: at_host_key(box.pointer))
+                let rawError = String(cString: at_error(box.pointer))
                 let output = String(cString: at_result(box.pointer))
                 let fileTime = at_file_time(box.pointer)
-                return (output: output, fileTime: fileTime)
+                return (code: code, output: output, fileTime: fileTime, hostKey: key, rawError: rawError)
             }.value
         } onCancel: { box.cancel() }
+
+        if outcome.code == 42 { throw CancellationError() }
+        try Task.checkCancellation()
+        if outcome.code != 0 {
+            if Self.isFTPFamily(profile.protocolKind) && profile.ftpPassiveMode && useEPSV && Self.shouldRetryFTPWithPASV(curlCode: outcome.code) {
+                try await Task.sleep(for: .milliseconds(250))
+                return try await performWithMetadata(
+                    path: path,
+                    directory: directory,
+                    mode: mode,
+                    local: local,
+                    commands: commands,
+                    transferFilename: transferFilename,
+                    offset: offset,
+                    rangeEnd: rangeEnd,
+                    expectedTotal: expectedTotal,
+                    useEPSV: false,
+                    progress: progress
+                )
+            }
+            if !outcome.hostKey.isEmpty && outcome.hostKey != profile.trustedHostKey {
+                throw TransferError.hostKeyRequired(key: outcome.hostKey, changed: profile.trustedHostKey != nil)
+            }
+            throw TransferError.remote(Self.sanitizeErrorMessage(outcome.rawError, proxyPassword: proxySecret))
+        }
+        return (output: outcome.output, fileTime: outcome.fileTime)
     }
 
     public func list(_ path: String) async throws -> [FileEntry] {
@@ -453,6 +500,26 @@ public struct RemoteClient: RemoteTransport, Sendable {
         stagingRemotePath: String? = nil,
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws {
+        try await upload(
+            local,
+            to: remote,
+            overwrite: overwrite,
+            offset: offset,
+            stagingRemotePath: stagingRemotePath,
+            skipConflictCheck: false,
+            progress: progress
+        )
+    }
+
+    public func upload(
+        _ local: URL,
+        to remote: String,
+        overwrite: Bool = false,
+        offset: Int64? = nil,
+        stagingRemotePath: String? = nil,
+        skipConflictCheck: Bool,
+        progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
+    ) async throws {
         if let transport = httpTransport() {
             let customHeaders = resolvedCloudUploadHeaders(for: remote)
             switch transport {
@@ -510,12 +577,15 @@ public struct RemoteClient: RemoteTransport, Sendable {
         }
 
         let parent = RemotePath.parent(remote)
+        let normalizedRemote = RemotePath.normalize(remote)
         let name = URL(fileURLWithPath: remote).lastPathComponent
-        if offset == nil && !overwrite {
+        var knownPreexistingTarget: Bool? = (!overwrite && offset == nil) ? false : nil
+        if offset == nil && !overwrite && !skipConflictCheck {
             let listing = try await list(parent)
-            if listing.contains(where: { $0.name == name }) {
+            if listing.contains(where: { $0.path == normalizedRemote || $0.name == name }) {
                 throw TransferError.conflict(name)
             }
+            knownPreexistingTarget = false
         }
         let temporary: String
         if let stagingRemotePath {
@@ -523,8 +593,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
         } else {
             temporary = try RemotePath.join(parent, ".aethertransfer-\(UUID().uuidString).part")
         }
+        let filename = name.isEmpty ? local.lastPathComponent : name
         do {
-            let filename = name.isEmpty ? local.lastPathComponent : name
             _ = try await perform(
                 path: temporary,
                 mode: 2,
@@ -538,11 +608,58 @@ public struct RemoteClient: RemoteTransport, Sendable {
                 try await rename(temporary, to: remote)
             }
         } catch {
-            if stagingRemotePath == nil {
-                // Cleanup is independent of the cancelled task. Never delete the user's final destination.
+            if error is CancellationError || Task.isCancelled {
+                if stagingRemotePath == nil {
+                    // Cleanup is independent of the cancelled task. Never delete the user's final destination.
+                    _ = try? await Task.detached { try await self.remove(temporary, directory: false) }.value
+                }
+                throw error is CancellationError ? error : CancellationError()
+            }
+            if case TransferError.conflict = error {
+                if stagingRemotePath == nil {
+                    _ = try? await Task.detached { try await self.remove(temporary, directory: false) }.value
+                }
+                throw error
+            }
+            guard Self.isFTPFamily(profile.protocolKind), offset == nil else {
+                if stagingRemotePath == nil {
+                    // Cleanup is independent of the cancelled task. Never delete the user's final destination.
+                    _ = try? await Task.detached { try await self.remove(temporary, directory: false) }.value
+                }
+                throw error
+            }
+
+            if temporary != remote {
                 _ = try? await Task.detached { try await self.remove(temporary, directory: false) }.value
             }
-            throw error
+            try await Task.sleep(for: .milliseconds(200))
+
+            let hadPreexistingTarget: Bool
+            if let known = knownPreexistingTarget {
+                hadPreexistingTarget = known
+            } else {
+                let listing = try? await list(parent)
+                try Task.checkCancellation()
+                hadPreexistingTarget = listing?.contains(where: { $0.path == normalizedRemote || $0.name == name }) ?? true
+            }
+
+            do {
+                _ = try await perform(
+                    path: remote,
+                    mode: 2,
+                    local: local.path,
+                    transferFilename: filename,
+                    offset: nil,
+                    useEPSV: false,
+                    progress: progress
+                )
+                try Task.checkCancellation()
+            } catch let fallbackError {
+                if !hadPreexistingTarget {
+                    _ = try? await Task.detached { try await self.remove(remote, directory: false) }.value
+                }
+                throw fallbackError
+            }
         }
     }
 
