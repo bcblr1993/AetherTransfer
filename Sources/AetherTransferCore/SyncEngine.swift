@@ -82,6 +82,37 @@ public struct SyncItem: Identifiable, Sendable {
     }
 }
 
+public enum SyncPreviewFilter: String, CaseIterable, Identifiable, Codable, Sendable, Hashable {
+    case all
+    case changed
+    case deleted
+    case unchanged
+
+    public var id: String { rawValue }
+
+    public var localizedTitle: String {
+        switch self {
+        case .all: return L10n.tr("全部", "All")
+        case .changed: return L10n.tr("有变更", "Changed")
+        case .deleted: return L10n.tr("待删除", "Deleted")
+        case .unchanged: return L10n.tr("无变化", "Unchanged")
+        }
+    }
+
+    public func matches(_ item: SyncItem) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .changed:
+            return item.actionType == .upload || item.actionType == .download
+        case .deleted:
+            return item.actionType == .deleteRemote || item.actionType == .deleteLocal
+        case .unchanged:
+            return item.actionType == .skipIdentical
+        }
+    }
+}
+
 public struct SyncPlan: Sendable {
     public let direction: SyncDirection
     public let rule: SyncComparisonRule
@@ -125,6 +156,49 @@ public struct SyncPlan: Sendable {
             }
             return total
         }
+    }
+
+    /// Total byte volume across enabled upload and download items in the sync plan.
+    public var totalActiveTransferBytes: Int64 {
+        activeItems.reduce(0) { total, item in
+            if item.actionType == .upload || item.actionType == .download {
+                return total + max(0, item.size)
+            }
+            return total
+        }
+    }
+
+    /// Filters planned sync items by preview category pill and optional relative-path search query.
+    public func filteredItems(
+        filter: SyncPreviewFilter = .all,
+        searchQuery: String = ""
+    ) -> [SyncItem] {
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return items.filter { item in
+            guard filter.matches(item) else { return false }
+            guard !trimmedQuery.isEmpty else { return true }
+            return item.relativePath.range(of: trimmedQuery, options: .caseInsensitive) != nil
+        }
+    }
+
+    /// Formats a localized single-line summary for completed sync counts.
+    public func summaryLine(transferred: Int, deleted: Int, skipped: Int) -> String {
+        let base = Self.summaryLine(transferred: transferred, deleted: deleted, skipped: skipped)
+        if simulateOnly {
+            return L10n.tr("[模拟] \(base)", "[Simulate] \(base)")
+        }
+        return base
+    }
+
+    /// Formats a localized single-line summary for completed sync counts without a plan instance.
+    public static func summaryLine(transferred: Int, deleted: Int, skipped: Int) -> String {
+        let safeTransferred = max(0, transferred)
+        let safeDeleted = max(0, deleted)
+        let safeSkipped = max(0, skipped)
+        return L10n.tr(
+            "已传输 \(safeTransferred) 项 · 已删除 \(safeDeleted) 项 · 已跳过 \(safeSkipped) 项",
+            "\(safeTransferred) transferred · \(safeDeleted) deleted · \(safeSkipped) skipped"
+        )
     }
 
     public func exportReportMarkdown() -> String {
@@ -572,5 +646,110 @@ public enum SyncEngine {
             enabledRules: enabledRules,
             skippedDirectoryPrefixes: skippedDirectoryPrefixes
         )
+    }
+}
+
+public enum SyncSafetyWarning: Sendable, Equatable, Hashable, Identifiable {
+    case systemOrBroadLocalRoot(path: String)
+    case destructiveDeletions(count: Int)
+    case largeChangeVolume(itemCount: Int, totalBytes: Int64)
+
+    public var id: String {
+        switch self {
+        case .systemOrBroadLocalRoot(let path):
+            return "broad-root:\(path)"
+        case .destructiveDeletions(let count):
+            return "deletions:\(count)"
+        case .largeChangeVolume(let itemCount, let totalBytes):
+            return "large-volume:\(itemCount):\(totalBytes)"
+        }
+    }
+
+    public var localizedTitle: String {
+        switch self {
+        case .systemOrBroadLocalRoot:
+            return L10n.tr("本地同步根目录范围过大", "Broad or System Local Root")
+        case .destructiveDeletions:
+            return L10n.tr("包含删除操作", "Destructive Deletions Included")
+        case .largeChangeVolume:
+            return L10n.tr("本次变更体量较大", "Large Sync Volume")
+        }
+    }
+
+    public var localizedMessage: String {
+        switch self {
+        case .systemOrBroadLocalRoot(let path):
+            return L10n.tr(
+                "所选本地路径“\(path)”属于系统目录或范围过大的根目录，建议改用具体子目录后再同步。",
+                "The selected local path \"\(path)\" is a system or broad root directory. Consider choosing a narrower subfolder before syncing."
+            )
+        case .destructiveDeletions(let count):
+            return L10n.tr(
+                "本次同步将永久删除 \(count) 个文件或文件夹，请仔细核对后再继续。",
+                "This sync will permanently delete \(count) item(s). Review the deletion list carefully before continuing."
+            )
+        case .largeChangeVolume(let itemCount, let totalBytes):
+            let formattedSize = L10n.formatByteCount(totalBytes)
+            return L10n.tr(
+                "本次同步涉及 \(itemCount) 项变更（共计 \(formattedSize)），建议先预览并确认无误。",
+                "This sync affects \(itemCount) item(s) (\(formattedSize) total transfer). Review the preview carefully before continuing."
+            )
+        }
+    }
+}
+
+public struct SyncSafetyAssessment: Sendable, Equatable {
+    public let warnings: [SyncSafetyWarning]
+
+    public var requiresConfirmation: Bool {
+        !warnings.isEmpty
+    }
+
+    public init(warnings: [SyncSafetyWarning] = []) {
+        self.warnings = warnings
+    }
+}
+
+/// Evaluates a planned directory sync for broad root paths, deletions, and large change volumes.
+public enum SyncSafetyAdvisor {
+    public static let largeItemCountThreshold = 50
+    public static let largeTransferBytesThreshold: Int64 = 500 * 1024 * 1024
+
+    private static let systemOrBroadRootPaths: Set<String> = [
+        "/",
+        "/System",
+        "/Library",
+        "/Applications",
+        "/Users"
+    ]
+
+    public static func evaluate(
+        plan: SyncPlan,
+        localRoot: URL,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> SyncSafetyAssessment {
+        var warnings: [SyncSafetyWarning] = []
+
+        let normalizedLocalPath = localRoot.standardizedFileURL.path
+        let normalizedHomePath = homeDirectory.standardizedFileURL.path
+
+        if systemOrBroadRootPaths.contains(normalizedLocalPath)
+            || (normalizedLocalPath == normalizedHomePath && plan.items.count >= largeItemCountThreshold)
+        {
+            warnings.append(.systemOrBroadLocalRoot(path: normalizedLocalPath))
+        }
+
+        let deleteCount = plan.deleteItems.count
+        if deleteCount > 0 {
+            warnings.append(.destructiveDeletions(count: deleteCount))
+        }
+
+        let activeCount = plan.activeItems.count
+        let activeBytes = plan.totalActiveTransferBytes
+        if activeCount >= largeItemCountThreshold || activeBytes >= largeTransferBytesThreshold {
+            warnings.append(.largeChangeVolume(itemCount: activeCount, totalBytes: activeBytes))
+        }
+
+        return SyncSafetyAssessment(warnings: warnings)
     }
 }
