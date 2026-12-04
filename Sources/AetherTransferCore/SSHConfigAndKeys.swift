@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 // MARK: - OpenSSH ~/.ssh/config Parser
 public struct SSHConfigHostEntry: Identifiable, Hashable, Sendable {
@@ -171,20 +172,46 @@ public struct SSHKeyPairItem: Identifiable, Hashable, Sendable {
     public let publicKeyContent: String
     public let keyType: String
     public let comment: String
+    public let fingerprint: String
 
-    public init(name: String, privateKeyPath: String, publicKeyPath: String, publicKeyContent: String) {
+    public init(
+        name: String,
+        privateKeyPath: String,
+        publicKeyPath: String,
+        publicKeyContent: String,
+        keyType: String? = nil,
+        comment: String? = nil,
+        fingerprint: String? = nil
+    ) {
         self.name = name
         self.privateKeyPath = privateKeyPath
         self.publicKeyPath = publicKeyPath
         let trimmed = publicKeyContent.trimmingCharacters(in: .whitespacesAndNewlines)
         self.publicKeyContent = trimmed
         let parts = trimmed.split(separator: " ", maxSplits: 2).map(String.init)
-        self.keyType = parts.first ?? "ssh"
-        self.comment = parts.count >= 3 ? parts[2] : ""
+        self.keyType = keyType ?? (parts.first ?? "ssh")
+        self.comment = comment ?? (parts.count >= 3 ? parts[2] : "")
+        if let fingerprint {
+            self.fingerprint = fingerprint
+        } else if !trimmed.isEmpty {
+            self.fingerprint = SSHKeyManager.fingerprint(forPublicKeyContent: trimmed) ?? ""
+        } else {
+            self.fingerprint = ""
+        }
     }
 }
 
-public enum SSHKeyManager {
+public enum SSHKeyManager: Sendable {
+    public static let maxPrivateKeyBytes = 64 * 1024
+    private static let nonKeyFileNames: Set<String> = [
+        "config",
+        "known_hosts",
+        "known_hosts.old",
+        "authorized_keys",
+        "authorized_keys2",
+        ".DS_Store"
+    ]
+
     public static func defaultSSHDirectory() -> URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh", isDirectory: true)
     }
@@ -196,13 +223,16 @@ public enum SSHKeyManager {
         }
         let pubFiles = urls.filter { $0.pathExtension == "pub" }
         var items: [SSHKeyPairItem] = []
+        var seenPrivateKeyNames: Set<String> = []
+
         for pubURL in pubFiles {
             let baseName = pubURL.deletingPathExtension().lastPathComponent
-            let privURL = directory.appendingPathComponent(baseName)
-            guard fm.fileExists(atPath: privURL.path),
-                  let pubContent = try? String(contentsOf: pubURL, encoding: .utf8) else {
+            let privURL = directory.appendingPathComponent(baseName, isDirectory: false)
+            guard isRegularNonSymlinkFile(at: privURL),
+                  let pubContent = try? readRegularSmallText(at: pubURL) else {
                 continue
             }
+            seenPrivateKeyNames.insert(baseName)
             items.append(SSHKeyPairItem(
                 name: baseName,
                 privateKeyPath: privURL.path,
@@ -210,6 +240,28 @@ public enum SSHKeyManager {
                 publicKeyContent: pubContent
             ))
         }
+
+        for url in urls where url.pathExtension != "pub" {
+            let fileName = url.lastPathComponent
+            guard !seenPrivateKeyNames.contains(fileName),
+                  !nonKeyFileNames.contains(fileName),
+                  let content = try? readRegularSmallText(at: url),
+                  hasPrivateKeyHeader(content) else {
+                continue
+            }
+            let (fp, detectedType) = fingerprintAndTypeViaSSHKeygen(forPrivateKeyAt: url)
+            let resolvedType = detectedType ?? inferKeyTypeFromPrivateKeyHeader(content)
+            items.append(SSHKeyPairItem(
+                name: fileName,
+                privateKeyPath: url.path,
+                publicKeyPath: "",
+                publicKeyContent: "",
+                keyType: resolvedType,
+                comment: "",
+                fingerprint: fp ?? ""
+            ))
+        }
+
         return items.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -220,15 +272,12 @@ public enum SSHKeyManager {
         passphrase: String = "",
         in directory: URL = defaultSSHDirectory()
     ) throws -> SSHKeyPairItem {
-        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanName.isEmpty, !cleanName.contains("/"), !cleanName.contains("..") else {
-            throw TransferError.invalidPath
-        }
+        let cleanName = try validateKeyName(name)
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let privURL = directory.appendingPathComponent(cleanName)
-        let pubURL = directory.appendingPathComponent(cleanName + ".pub")
-        if fm.fileExists(atPath: privURL.path) || fm.fileExists(atPath: pubURL.path) {
+        let privURL = directory.appendingPathComponent(cleanName, isDirectory: false)
+        let pubURL = directory.appendingPathComponent(cleanName + ".pub", isDirectory: false)
+        if pathExistsOnDisk(privURL.path) || pathExistsOnDisk(pubURL.path) {
             throw TransferError.conflict(cleanName)
         }
 
@@ -246,6 +295,7 @@ public enum SSHKeyManager {
             : comment.trimmingCharacters(in: .whitespacesAndNewlines)
         args += ["-C", effectiveComment, "-f", privURL.path, "-N", passphrase, "-q"]
         proc.arguments = args
+        proc.standardInput = FileHandle.nullDevice
 
         let errPipe = Pipe()
         proc.standardError = errPipe
@@ -264,6 +314,291 @@ public enum SSHKeyManager {
             publicKeyPath: pubURL.path,
             publicKeyContent: pubContent
         )
+    }
+
+    public static func importKeyFile(
+        from sourceURL: URL,
+        named name: String? = nil,
+        in directory: URL = defaultSSHDirectory()
+    ) throws -> SSHKeyPairItem {
+        let cleanName = try validateKeyName(name ?? sourceURL.lastPathComponent)
+        let keyContent = try readPrivateKeyContent(at: sourceURL)
+        guard hasPrivateKeyHeader(keyContent) else {
+            throw TransferError.invalidPath
+        }
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let privURL = directory.appendingPathComponent(cleanName, isDirectory: false)
+        let pubURL = directory.appendingPathComponent(cleanName + ".pub", isDirectory: false)
+
+        if pathExistsOnDisk(privURL.path) || pathExistsOnDisk(pubURL.path) {
+            throw TransferError.conflict(cleanName)
+        }
+
+        let keyData = Data(keyContent.utf8)
+        try writeNewFile(keyData, to: privURL, permissions: 0o600, conflictName: cleanName)
+
+        var resolvedPubContent = ""
+        for candidatePubURL in siblingPublicKeyCandidates(for: sourceURL) {
+            if let pubText = try? readRegularSmallText(at: candidatePubURL) {
+                let trimmed = pubText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if fingerprint(forPublicKeyContent: trimmed) != nil {
+                    resolvedPubContent = trimmed
+                    break
+                }
+            }
+        }
+
+        if resolvedPubContent.isEmpty,
+           let extracted = extractPublicKeyViaSSHKeygen(forPrivateKeyAt: privURL) {
+            resolvedPubContent = extracted
+        }
+
+        if !resolvedPubContent.isEmpty {
+            let pubData = Data((resolvedPubContent + "\n").utf8)
+            try writeNewFile(pubData, to: pubURL, permissions: 0o644, conflictName: cleanName)
+            return SSHKeyPairItem(
+                name: cleanName,
+                privateKeyPath: privURL.path,
+                publicKeyPath: pubURL.path,
+                publicKeyContent: resolvedPubContent
+            )
+        }
+
+        let (fp, detectedType) = fingerprintAndTypeViaSSHKeygen(forPrivateKeyAt: privURL)
+        let resolvedType = detectedType ?? inferKeyTypeFromPrivateKeyHeader(keyContent)
+        return SSHKeyPairItem(
+            name: cleanName,
+            privateKeyPath: privURL.path,
+            publicKeyPath: "",
+            publicKeyContent: "",
+            keyType: resolvedType,
+            comment: "",
+            fingerprint: fp ?? ""
+        )
+    }
+
+    public static func deleteKeyPair(_ item: SSHKeyPairItem) throws {
+        guard !item.privateKeyPath.isEmpty else {
+            throw TransferError.invalidPath
+        }
+        guard isRegularNonSymlinkFilePath(item.privateKeyPath) else {
+            throw TransferError.invalidPath
+        }
+
+        let pubPath = item.publicKeyPath.isEmpty ? (item.privateKeyPath + ".pub") : item.publicKeyPath
+        let pubExists = pathExistsOnDisk(pubPath)
+        if pubExists && !isRegularNonSymlinkFilePath(pubPath) {
+            throw TransferError.invalidPath
+        }
+
+        let fm = FileManager.default
+        try fm.removeItem(atPath: item.privateKeyPath)
+        if pubExists {
+            try fm.removeItem(atPath: pubPath)
+        }
+    }
+
+    public static func readPrivateKeyContent(at url: URL) throws -> String {
+        try readRegularSmallText(at: url)
+    }
+
+    public static func readPrivateKeyContent(at path: String) throws -> String {
+        try readRegularSmallText(at: URL(fileURLWithPath: path))
+    }
+
+    public static func fingerprint(forPublicKeyContent publicKeyContent: String) -> String? {
+        let trimmed = publicKeyContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let tokens = trimmed.split(whereSeparator: { $0.isWhitespace })
+        let candidate: String
+        if tokens.count >= 2 && (tokens[0].hasPrefix("ssh-") || tokens[0].hasPrefix("ecdsa-") || tokens[0].hasPrefix("sk-")) {
+            candidate = String(tokens[1])
+        } else {
+            candidate = trimmed
+        }
+        guard let data = Data(base64Encoded: candidate), !data.isEmpty else {
+            return nil
+        }
+        let digest = Data(SHA256.hash(data: data))
+            .base64EncodedString()
+            .replacingOccurrences(of: "=", with: "")
+        return "SHA256:\(digest)"
+    }
+
+    public static func fingerprint(forKeyAt url: URL) -> String? {
+        if url.pathExtension == "pub" {
+            guard let pubText = try? readRegularSmallText(at: url) else { return nil }
+            return fingerprint(forPublicKeyContent: pubText)
+        }
+        let siblingPub = url.appendingPathExtension("pub")
+        if let pubText = try? readRegularSmallText(at: siblingPub),
+           let fp = fingerprint(forPublicKeyContent: pubText) {
+            return fp
+        }
+        guard isRegularNonSymlinkFile(at: url) else { return nil }
+        return fingerprintAndTypeViaSSHKeygen(forPrivateKeyAt: url).fingerprint
+    }
+
+    // MARK: - Private Helpers
+
+    private static func validateKeyName(_ rawName: String) throws -> String {
+        let cleanName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty,
+              cleanName != ".",
+              cleanName != "..",
+              !cleanName.contains("/"),
+              !cleanName.contains("\\"),
+              !cleanName.contains(".."),
+              !cleanName.contains("\0"),
+              !cleanName.contains("\n"),
+              !cleanName.contains("\r"),
+              !cleanName.hasSuffix(".pub") else {
+            throw TransferError.invalidPath
+        }
+        return cleanName
+    }
+
+    private static func pathExistsOnDisk(_ path: String) -> Bool {
+        var metadata = stat()
+        return lstat(path, &metadata) == 0
+    }
+
+    private static func isRegularNonSymlinkFile(at url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        return isRegularNonSymlinkFilePath(url.path)
+    }
+
+    private static func isRegularNonSymlinkFilePath(_ path: String) -> Bool {
+        var metadata = stat()
+        guard lstat(path, &metadata) == 0 else { return false }
+        return (metadata.st_mode & S_IFMT) == S_IFREG
+    }
+
+    private static func readRegularSmallText(at url: URL) throws -> String {
+        guard url.isFileURL else {
+            throw TransferError.invalidPath
+        }
+        let descriptor = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else {
+            throw TransferError.invalidPath
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+
+        var metadata = stat()
+        guard fstat(descriptor, &metadata) == 0,
+              (metadata.st_mode & S_IFMT) == S_IFREG,
+              metadata.st_size >= 0,
+              metadata.st_size <= Int64(maxPrivateKeyBytes) else {
+            throw TransferError.invalidPath
+        }
+
+        let data = (try? handle.read(upToCount: maxPrivateKeyBytes + 1)) ?? Data()
+        guard !data.isEmpty,
+              data.count <= maxPrivateKeyBytes,
+              let text = String(data: data, encoding: .utf8) else {
+            throw TransferError.invalidPath
+        }
+        return text
+    }
+
+    private static func writeNewFile(
+        _ data: Data,
+        to url: URL,
+        permissions: mode_t,
+        conflictName: String
+    ) throws {
+        let descriptor = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, permissions)
+        guard descriptor >= 0 else {
+            if errno == EEXIST {
+                throw TransferError.conflict(conflictName)
+            }
+            throw TransferError.invalidPath
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.close()
+        } catch {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+        try FileManager.default.setAttributes([.posixPermissions: Int(permissions)], ofItemAtPath: url.path)
+    }
+
+    private static func siblingPublicKeyCandidates(for sourceURL: URL) -> [URL] {
+        var candidates = [sourceURL.appendingPathExtension("pub")]
+        if !sourceURL.pathExtension.isEmpty {
+            let stripped = sourceURL.deletingPathExtension().appendingPathExtension("pub")
+            if stripped != candidates[0] {
+                candidates.append(stripped)
+            }
+        }
+        return candidates
+    }
+
+    private static func hasPrivateKeyHeader(_ content: String) -> Bool {
+        content.range(of: #"-----BEGIN (?:[A-Z0-9-]+ )?PRIVATE KEY-----"#, options: .regularExpression) != nil
+    }
+
+    private static func inferKeyTypeFromPrivateKeyHeader(_ content: String) -> String {
+        if content.contains("BEGIN RSA PRIVATE KEY") { return "ssh-rsa" }
+        if content.contains("BEGIN EC PRIVATE KEY") { return "ecdsa" }
+        if content.contains("BEGIN DSA PRIVATE KEY") { return "ssh-dss" }
+        if content.contains("BEGIN OPENSSH PRIVATE KEY") { return "openssh" }
+        return "ssh"
+    }
+
+    private static func extractPublicKeyViaSSHKeygen(forPrivateKeyAt url: URL) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+        proc.arguments = ["-y", "-P", "", "-f", url.path]
+        proc.standardInput = FileHandle.nullDevice
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        guard (try? proc.run()) != nil else { return nil }
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return nil }
+        let raw = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, fingerprint(forPublicKeyContent: trimmed) != nil else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func fingerprintAndTypeViaSSHKeygen(forPrivateKeyAt url: URL) -> (fingerprint: String?, keyType: String?) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+        proc.arguments = ["-lf", url.path]
+        proc.standardInput = FileHandle.nullDevice
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        guard (try? proc.run()) != nil else { return (nil, nil) }
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return (nil, nil) }
+        let raw = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokens = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let fp = tokens.first(where: { $0.hasPrefix("SHA256:") })
+        let mappedType: String?
+        if let last = tokens.last?.uppercased() {
+            switch last {
+            case "(ED25519)": mappedType = "ssh-ed25519"
+            case "(RSA)": mappedType = "ssh-rsa"
+            case "(ECDSA)": mappedType = "ecdsa"
+            case "(DSA)": mappedType = "ssh-dss"
+            default: mappedType = nil
+            }
+        } else {
+            mappedType = nil
+        }
+        return (fp, mappedType)
     }
 }
 
