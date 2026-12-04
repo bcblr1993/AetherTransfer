@@ -263,37 +263,6 @@ struct SoftwareUpdateSheet: View {
 
 // MARK: - Directory Synchronization Sheet (Liquid Glass + FileRulesStore + SyncOptions)
 
-private enum SyncFilterCategory: String, CaseIterable, Identifiable {
-    case all
-    case changed
-    case unchanged
-    case deleted
-
-    var id: String { rawValue }
-
-    var localizedTitle: String {
-        switch self {
-        case .all: return L10n.tr("全部", "All")
-        case .changed: return L10n.tr("有变更", "Changed")
-        case .unchanged: return L10n.tr("无变化", "Unchanged")
-        case .deleted: return L10n.tr("待删除", "Deleted")
-        }
-    }
-
-    func matches(_ item: SyncItem) -> Bool {
-        switch self {
-        case .all:
-            return true
-        case .changed:
-            return item.actionType == .upload || item.actionType == .download
-        case .unchanged:
-            return item.actionType == .skipIdentical
-        case .deleted:
-            return item.actionType == .deleteRemote || item.actionType == .deleteLocal
-        }
-    }
-}
-
 private enum ModifiedWithinPreset: String, CaseIterable, Identifiable {
     case any
     case hours24
@@ -342,7 +311,8 @@ struct SyncSheet: View {
     @State private var offsetSeconds: Int = 0
     @State private var modifiedWithinPreset: ModifiedWithinPreset = .any
     @State private var searchText: String = ""
-    @State private var filterCategory: SyncFilterCategory = .all
+    @State private var previewFilter: SyncPreviewFilter = .all
+    @State private var safetyAssessmentPending: SyncSafetyAssessment?
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -379,12 +349,7 @@ struct SyncSheet: View {
     }
 
     private func filteredItems(from plan: SyncPlan) -> [SyncItem] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return plan.items.filter { item in
-            guard filterCategory.matches(item) else { return false }
-            if query.isEmpty { return true }
-            return item.relativePath.lowercased().contains(query)
-        }
+        plan.filteredItems(filter: previewFilter, searchQuery: searchText)
     }
 
     var body: some View {
@@ -430,10 +395,43 @@ struct SyncSheet: View {
             syncConfigBar
             Divider()
             syncPlanBody
+            if let progress = workspace.syncExecutionProgress {
+                Divider()
+                syncExecutionProgressBanner(progress)
+            }
             Divider()
             syncFooter
         }
         .frame(width: 860, height: 760)
+        .alert(
+            L10n.tr("同步安全确认", "Confirm Synchronization"),
+            isPresented: Binding(
+                get: { safetyAssessmentPending != nil },
+                set: { if !$0 { safetyAssessmentPending = nil } }
+            ),
+            presenting: safetyAssessmentPending
+        ) { assessment in
+            let hasDeletions = assessment.warnings.contains {
+                if case .destructiveDeletions = $0 { return true }
+                return false
+            }
+            Button(
+                L10n.tr("继续同步", "Continue Sync"),
+                role: hasDeletions ? .destructive : nil
+            ) {
+                safetyAssessmentPending = nil
+                workspace.executeSyncPlan()
+            }
+            Button(L10n.tr("取消", "Cancel"), role: .cancel) {
+                safetyAssessmentPending = nil
+            }
+        } message: { assessment in
+            Text(
+                assessment.warnings
+                    .map { "• \($0.localizedTitle)：\($0.localizedMessage)" }
+                    .joined(separator: "\n\n")
+            )
+        }
     }
 
     private var syncHeader: some View {
@@ -725,8 +723,8 @@ struct SyncSheet: View {
 
                 Spacer()
 
-                Text(L10n.tr("计划传输: \(L10n.formatByteCount(plan.totalTransferBytes))",
-                             "Total: \(L10n.formatByteCount(plan.totalTransferBytes))"))
+                Text(L10n.tr("计划传输: \(L10n.formatByteCount(plan.totalActiveTransferBytes))",
+                             "Total: \(L10n.formatByteCount(plan.totalActiveTransferBytes))"))
                     .font(.caption.monospacedDigit().bold())
                     .foregroundStyle(Color.accentColor)
             }
@@ -760,18 +758,18 @@ struct SyncSheet: View {
                 .frame(maxWidth: 230)
 
                 HStack(spacing: 4) {
-                    ForEach(SyncFilterCategory.allCases) { category in
+                    ForEach(SyncPreviewFilter.allCases) { category in
                         Button {
-                            filterCategory = category
+                            previewFilter = category
                         } label: {
                             Text(category.localizedTitle)
-                                .font(.caption2.weight(filterCategory == category ? .semibold : .regular))
+                                .font(.caption2.weight(previewFilter == category ? .semibold : .regular))
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
                                 .background(
-                                    Capsule().fill(filterCategory == category ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                                    Capsule().fill(previewFilter == category ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
                                 )
-                                .foregroundStyle(filterCategory == category ? Color.accentColor : Color.secondary)
+                                .foregroundStyle(previewFilter == category ? Color.accentColor : Color.secondary)
                         }
                         .buttonStyle(.plain)
                     }
@@ -785,7 +783,7 @@ struct SyncSheet: View {
                 .controlSize(.small)
                 .disabled(visibleItems.allSatisfy { $0.actionType == .skipIdentical })
 
-                Button(L10n.tr("全不选", "Deselect All")) {
+                Button(L10n.tr("取消全选", "Deselect All")) {
                     setFilteredActionableItemsEnabled(false, visibleIDs: Set(visibleItems.map(\.id)))
                 }
                 .controlSize(.small)
@@ -878,9 +876,68 @@ struct SyncSheet: View {
         }
     }
 
+    @ViewBuilder
+    private func syncExecutionProgressBanner(_ progress: Workspace.SyncExecutionProgress) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if progress.isFinished {
+                    Image(systemName: progress.failedCount > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(progress.failedCount > 0 ? Color.orange : Color.green)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+
+                Text(progress.summaryText)
+                    .font(.caption.weight(.semibold))
+
+                Spacer()
+
+                if progress.totalItems > 0 {
+                    Text("\(progress.completedItems)/\(progress.totalItems)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !progress.isFinished {
+                ProgressView(
+                    value: Double(progress.completedItems),
+                    total: Double(max(1, progress.totalItems))
+                )
+                .progressViewStyle(.linear)
+
+                if !progress.currentItemPath.isEmpty {
+                    Text(progress.currentItemPath)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            } else if progress.failedCount > 0 {
+                Text(L10n.tr("有 \(progress.failedCount) 项同步失败，请查看活动队列或传输日志。",
+                             "\(progress.failedCount) item(s) failed. Check Activity Queue or Transcript."))
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(progress.isFinished ? Color.green.opacity(0.08) : Color.accentColor.opacity(0.08))
+    }
+
     private var syncFooter: some View {
-        HStack {
-            Button(L10n.tr("取消", "Cancel")) {
+        let execProgress = workspace.syncExecutionProgress
+        let isExecuting = execProgress?.isFinished == false
+        let isFinished = execProgress?.isFinished == true
+
+        return HStack {
+            Button(isExecuting
+                   ? L10n.tr("后台继续并关闭", "Close (Run in Background)")
+                   : (isFinished ? L10n.tr("关闭", "Close") : L10n.tr("取消", "Cancel"))) {
+                if isFinished {
+                    workspace.syncPlan = nil
+                    workspace.syncExecutionProgress = nil
+                }
                 dismiss()
             }
             .keyboardShortcut(.cancelAction)
@@ -898,18 +955,37 @@ struct SyncSheet: View {
                     saveSyncReportWithPanel(plan)
                 }
 
-                let isDryRun = workspace.syncOptions.simulateOnly || plan.simulateOnly
-                Button(
-                    isDryRun
-                    ? L10n.tr("[试运行] 执行同步 (\(plan.activeItems.count) 项)", "[SIMULATE] Synchronize (\(plan.activeItems.count))")
-                    : L10n.tr("执行同步 (\(plan.activeItems.count) 项)", "Synchronize (\(plan.activeItems.count) Items)")
-                ) {
-                    workspace.executeSyncPlan()
-                    dismiss()
+                if isFinished {
+                    Button(L10n.tr("完成", "Done")) {
+                        workspace.syncPlan = nil
+                        workspace.syncExecutionProgress = nil
+                        dismiss()
+                    }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+                } else {
+                    let isDryRun = workspace.syncOptions.simulateOnly || plan.simulateOnly
+                    Button(
+                        isExecuting
+                        ? L10n.tr("同步执行中…", "Synchronizing…")
+                        : (isDryRun
+                           ? L10n.tr("[试运行] 执行同步 (\(plan.activeItems.count) 项)", "[SIMULATE] Synchronize (\(plan.activeItems.count))")
+                           : L10n.tr("执行同步 (\(plan.activeItems.count) 项)", "Synchronize (\(plan.activeItems.count) Items)"))
+                    ) {
+                        let assessment = SyncSafetyAdvisor.evaluate(
+                            plan: plan,
+                            localRoot: URL(fileURLWithPath: workspace.localPath)
+                        )
+                        if assessment.requiresConfirmation {
+                            safetyAssessmentPending = assessment
+                        } else {
+                            workspace.executeSyncPlan()
+                        }
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(plan.activeItems.isEmpty || isDryRun || isExecuting)
+                    .keyboardShortcut(.defaultAction)
                 }
-                .buttonStyle(.glassProminent)
-                .disabled(plan.activeItems.isEmpty || isDryRun)
-                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(16)
@@ -1398,6 +1474,8 @@ private struct RulesSettingsTab: View {
 
     @State private var editingRule: SkipRule?
     @State private var newAsciiInput: String = ""
+    @State private var testerInput: String = ""
+    @State private var testerIsDirectory: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1495,7 +1573,7 @@ private struct RulesSettingsTab: View {
                 }
             }
             .listStyle(.inset(alternatesRowBackgrounds: true))
-            .frame(minHeight: 205)
+            .frame(minHeight: 165)
 
             Divider()
 
@@ -1555,17 +1633,96 @@ private struct RulesSettingsTab: View {
                         }
                     }
                 }
-                .frame(height: 112)
+                .frame(height: 88)
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
             .background(Color.primary.opacity(0.02))
+
+            Divider()
+
+            inlineRuleTesterBar
         }
         .sheet(item: $editingRule) { rule in
             SkipRuleEditorSheet(initialRule: rule) { saved in
                 store.saveRule(saved)
             }
         }
+    }
+
+    private var inlineRuleTesterBar: some View {
+        let trimmed = testerInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRel: String = {
+            var path = trimmed
+            while path.hasPrefix("/") { path.removeFirst() }
+            while path.hasSuffix("/") { path.removeLast() }
+            return path
+        }()
+        let isDir = testerIsDirectory || trimmed.hasSuffix("/")
+        let baseName = (cleanRel as NSString).lastPathComponent
+        let isHit: Bool = !cleanRel.isEmpty && FileRulesStore.matchesAny(
+            rules: store.skipRules,
+            name: baseName,
+            relativePath: cleanRel,
+            isDirectory: isDir,
+            scope: .all
+        )
+        let matchedRuleName: String? = {
+            guard isHit else { return nil }
+            return store.skipRules.first { rule in
+                rule.isEnabled && FileRulesStore.shouldSkipItem(
+                    relativePath: cleanRel,
+                    isDirectory: isDir,
+                    size: 0,
+                    modified: nil,
+                    enabledRules: [rule]
+                )
+            }?.name
+        }()
+
+        return HStack(spacing: 10) {
+            Label(L10n.tr("规则测试", "Rule Tester"), systemImage: "checklist")
+                .font(.caption.bold())
+                .foregroundStyle(.secondary)
+
+            TextField(
+                L10n.tr("输入文件名或路径测试当前启用规则是否命中", "Enter filename or path to test active skip rules"),
+                text: $testerInput
+            )
+            .textFieldStyle(.roundedBorder)
+            .font(.caption)
+
+            Toggle(L10n.tr("文件夹", "Folder"), isOn: $testerIsDirectory)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .font(.caption2)
+
+            if cleanRel.isEmpty {
+                Text(L10n.tr("等待输入", "Enter path"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .frame(minWidth: 130, alignment: .trailing)
+            } else {
+                HStack(spacing: 4) {
+                    Image(systemName: isHit ? "nosign" : "checkmark.circle.fill")
+                    Text(
+                        isHit
+                        ? (matchedRuleName.map { L10n.tr("命中跳过 (\($0))", "Skipped (\($0))") } ?? L10n.tr("命中跳过", "Skipped"))
+                        : L10n.tr("允许传输", "Allowed")
+                    )
+                    .lineLimit(1)
+                }
+                .font(.caption.bold())
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill((isHit ? Color.orange : Color.green).opacity(0.15)))
+                .foregroundStyle(isHit ? Color.orange : Color.green)
+                .frame(minWidth: 130, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(.bar)
     }
 
     private func commitAsciiExtensions() {
@@ -1575,8 +1732,30 @@ private struct RulesSettingsTab: View {
 
     private func predicateSummary(for rule: SkipRule) -> String {
         rule.predicates.map { pred in
-            "\(pred.field.localizedTitle) \(pred.op.localizedTitle) \"\(pred.value)\""
+            let renderedValue: String
+            switch pred.field {
+            case .kind:
+                renderedValue = resolvedRuleFileKind(from: pred.value)?.localizedTitle ?? pred.value
+            case .sizeBytes:
+                renderedValue = "\(pred.value) \(pred.sizeUnit.localizedTitle)"
+            case .modifiedDate where pred.op == .withinLast || pred.op == .notWithinLast:
+                renderedValue = "\(pred.value) \(pred.dateUnit.localizedTitle)"
+            default:
+                renderedValue = "\"\(pred.value)\""
+            }
+            return "\(pred.field.localizedTitle) \(pred.op.localizedTitle) \(renderedValue)"
         }.joined(separator: " · ")
+    }
+
+    private func resolvedRuleFileKind(from raw: String) -> RuleFileKind? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let direct = RuleFileKind(rawValue: trimmed) {
+            return direct
+        }
+        return RuleFileKind.allCases.first {
+            $0.englishLabel.caseInsensitiveCompare(trimmed) == .orderedSame
+                || $0.chineseLabel == trimmed
+        }
     }
 }
 
@@ -1714,6 +1893,12 @@ private struct SkipRuleEditorSheet: View {
                         if !validOps.contains(rule.predicates[idx].op), let fallback = validOps.first {
                             rule.predicates[idx].op = fallback
                         }
+                        if newField == .kind, resolvedKind(for: rule.predicates[idx].value) == nil {
+                            rule.predicates[idx].value = RuleFileKind.image.rawValue
+                        } else if newField == .sizeBytes, rule.predicates[idx].sizeUnit == .bytes,
+                                  rule.predicates[idx].value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            rule.predicates[idx].sizeUnit = .mb
+                        }
                     }
                 )) {
                     ForEach(RuleField.allCases) { field in
@@ -1722,7 +1907,7 @@ private struct SkipRuleEditorSheet: View {
                 }
                 .labelsHidden()
                 .accessibilityLabel(L10n.tr("条件字段", "Predicate Field"))
-                .frame(width: 115)
+                .frame(width: 110)
 
                 Picker("", selection: Binding(
                     get: { rule.predicates.first(where: { $0.id == predicateId })?.op ?? current.op },
@@ -1737,16 +1922,70 @@ private struct SkipRuleEditorSheet: View {
                 }
                 .labelsHidden()
                 .accessibilityLabel(L10n.tr("匹配操作符", "Predicate Operator"))
-                .frame(width: 145)
+                .frame(width: 135)
 
-                TextField(valuePlaceholder(for: current.field), text: Binding(
-                    get: { rule.predicates.first(where: { $0.id == predicateId })?.value ?? current.value },
-                    set: { newValue in
-                        guard let idx = rule.predicates.firstIndex(where: { $0.id == predicateId }) else { return }
-                        rule.predicates[idx].value = newValue
+                if current.field == .kind, current.op == .is || current.op == .isNot {
+                    Picker("", selection: Binding(
+                        get: {
+                            let val = rule.predicates.first(where: { $0.id == predicateId })?.value ?? current.value
+                            return resolvedKind(for: val) ?? .image
+                        },
+                        set: { newKind in
+                            guard let idx = rule.predicates.firstIndex(where: { $0.id == predicateId }) else { return }
+                            rule.predicates[idx].value = newKind.rawValue
+                        }
+                    )) {
+                        ForEach(RuleFileKind.allCases) { kind in
+                            Text(kind.localizedTitle).tag(kind)
+                        }
                     }
-                ))
-                .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .accessibilityLabel(L10n.tr("文件种类", "File Kind"))
+                } else {
+                    TextField(valuePlaceholder(for: current.field, op: current.op), text: Binding(
+                        get: { rule.predicates.first(where: { $0.id == predicateId })?.value ?? current.value },
+                        set: { newValue in
+                            guard let idx = rule.predicates.firstIndex(where: { $0.id == predicateId }) else { return }
+                            rule.predicates[idx].value = newValue
+                        }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                }
+
+                if current.field == .sizeBytes {
+                    Picker("", selection: Binding(
+                        get: { rule.predicates.first(where: { $0.id == predicateId })?.sizeUnit ?? current.sizeUnit },
+                        set: { newUnit in
+                            guard let idx = rule.predicates.firstIndex(where: { $0.id == predicateId }) else { return }
+                            rule.predicates[idx].sizeUnit = newUnit
+                        }
+                    )) {
+                        ForEach(RuleSizeUnit.allCases) { unit in
+                            Text(unit.localizedTitle).tag(unit)
+                        }
+                    }
+                    .labelsHidden()
+                    .accessibilityLabel(L10n.tr("大小单位", "Size Unit"))
+                    .frame(width: 78)
+                }
+
+                if current.field == .modifiedDate,
+                   current.op == .withinLast || current.op == .notWithinLast {
+                    Picker("", selection: Binding(
+                        get: { rule.predicates.first(where: { $0.id == predicateId })?.dateUnit ?? current.dateUnit },
+                        set: { newUnit in
+                            guard let idx = rule.predicates.firstIndex(where: { $0.id == predicateId }) else { return }
+                            rule.predicates[idx].dateUnit = newUnit
+                        }
+                    )) {
+                        ForEach(RuleDateUnit.allCases) { unit in
+                            Text(unit.localizedTitle).tag(unit)
+                        }
+                    }
+                    .labelsHidden()
+                    .accessibilityLabel(L10n.tr("时间单位", "Date Unit"))
+                    .frame(width: 82)
+                }
 
                 if current.field == .name || current.field == .fileExtension || current.field == .path {
                     Toggle("Aa", isOn: Binding(
@@ -1780,12 +2019,14 @@ private struct SkipRuleEditorSheet: View {
     private func allowedOperators(for field: RuleField, currentOp: RuleOperator?) -> [RuleOperator] {
         var list: [RuleOperator]
         switch field {
+        case .kind:
+            list = [.is, .isNot]
         case .modifiedDate:
-            list = [.greaterThan, .lessThan, .is, .isNot]
+            list = [.withinLast, .notWithinLast, .greaterThan, .lessThan, .is, .isNot]
         case .sizeBytes:
             list = [.greaterThan, .lessThan, .is, .isNot]
         case .name, .fileExtension, .path:
-            list = RuleOperator.allCases
+            list = [.is, .isNot, .contains, .beginsWith, .endsWith, .matchesGlob, .greaterThan, .lessThan]
         }
         if let currentOp, !list.contains(currentOp) {
             list.append(currentOp)
@@ -1793,13 +2034,29 @@ private struct SkipRuleEditorSheet: View {
         return list
     }
 
-    private func valuePlaceholder(for field: RuleField) -> String {
+    private func valuePlaceholder(for field: RuleField, op: RuleOperator = .is) -> String {
         switch field {
         case .name: return L10n.tr("如 .DS_Store 或 *.tmp", "e.g. .DS_Store or *.tmp")
         case .fileExtension: return L10n.tr("如 log 或 swp", "e.g. log or swp")
         case .path: return L10n.tr("如 build/ 或 /.git/", "e.g. build/ or /.git/")
-        case .sizeBytes: return L10n.tr("如 10 MB 或 512 KB", "e.g. 10 MB or 512 KB")
-        case .modifiedDate: return L10n.tr("如 7d 或 2026-01-01", "e.g. 7d or 2026-01-01")
+        case .kind: return L10n.tr("如 image 或 archive", "e.g. image or archive")
+        case .sizeBytes: return L10n.tr("数值，如 10 或 512", "Value, e.g. 10 or 512")
+        case .modifiedDate:
+            if op == .withinLast || op == .notWithinLast {
+                return L10n.tr("数量，如 7 或 2", "Count, e.g. 7 or 2")
+            }
+            return L10n.tr("如 7d 或 2026-01-01", "e.g. 7d or 2026-01-01")
+        }
+    }
+
+    private func resolvedKind(for raw: String) -> RuleFileKind? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let direct = RuleFileKind(rawValue: trimmed) {
+            return direct
+        }
+        return RuleFileKind.allCases.first {
+            $0.englishLabel.caseInsensitiveCompare(trimmed) == .orderedSame
+                || $0.chineseLabel == trimmed
         }
     }
 }

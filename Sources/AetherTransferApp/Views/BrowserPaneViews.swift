@@ -404,17 +404,12 @@ struct BrowserEntryContextMenu: View {
             }
 
             Button(L10n.tr("复制路径", "Copy Path")) {
-                if role == .leftLocal || role == .primaryRemote {
-                    workspace.copyPathOrURL(entry, remote: role == .primaryRemote, asURL: false)
-                } else {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(entry.path, forType: .string)
-                }
+                workspace.copyPaths(for: [entry])
+            }
+            Button(L10n.tr("复制 URL", "Copy URL")) {
+                workspace.copyURLs(for: [entry], role: role)
             }
             if role == .primaryRemote {
-                Button(L10n.tr("复制服务器 URL", "Copy Server URL")) {
-                    workspace.copyPathOrURL(entry, remote: true, asURL: true)
-                }
                 if workspace.webURL(for: entry, remote: true, role: role) != nil {
                     Button(L10n.tr("复制 Web URL", "Copy Web URL")) {
                         workspace.copyWebURL(entry, remote: true, role: role)
@@ -478,6 +473,15 @@ struct BrowserEntryContextMenu: View {
                     workspace.compressAndUpload(entries)
                 }
                 .disabled(workspace.client == nil)
+            }
+
+            Divider()
+
+            Button(L10n.tr("复制路径 (\(entries.count) 项)", "Copy Paths (\(entries.count))")) {
+                workspace.copyPaths(for: entries)
+            }
+            Button(L10n.tr("复制 URL (\(entries.count) 项)", "Copy URLs (\(entries.count))")) {
+                workspace.copyURLs(for: entries, role: role)
             }
 
             Divider()
@@ -1831,7 +1835,7 @@ struct FilePaneView: View {
             transferOppositeTitle: opposite.title,
             canTransferOpposite: opposite.isEnabled,
             canTransferWithoutRules: allowBypassRules,
-            canCopyURL: role == .primaryRemote,
+            canCopyURL: true,
             canDuplicate: role == .leftLocal || role == .primaryRemote,
             showHidden: workspace.showHidden,
             onTransferOpposite: { entries in
@@ -1886,17 +1890,11 @@ struct FilePaneView: View {
             onOpenWithDefaultApp: !remote ? { entries in
                 workspace.openWithDefaultApp(entries)
             } : nil,
-            onCopyPath: { entry in
-                if role == .leftLocal || role == .primaryRemote {
-                    workspace.copyPathOrURL(entry, remote: role == .primaryRemote, asURL: false)
-                } else {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(entry.path, forType: .string)
-                    workspace.flashNotice(L10n.tr("已复制路径", "Copied path"))
-                }
+            onCopyPath: { entries in
+                workspace.copyPaths(for: entries)
             },
-            onCopyURL: { entry in
-                workspace.copyPathOrURL(entry, remote: true, asURL: true)
+            onCopyURL: { entries in
+                workspace.copyURLs(for: entries, role: role)
             },
             canCopyWebURL: { entry in
                 role.isRemote && workspace.webURL(for: entry, remote: true, role: role) != nil
@@ -2212,6 +2210,15 @@ private struct GalleryPreviewCanvas: View {
                         .padding(12)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contextMenu {
+                    BrowserEntryContextMenu(
+                        entries: [entry],
+                        currentDirectory: RemotePath.parent(entry.path),
+                        role: role,
+                        workspace: workspace,
+                        layout: layout
+                    )
+                }
 
                 Divider()
 

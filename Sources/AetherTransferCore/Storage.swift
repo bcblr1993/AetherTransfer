@@ -109,3 +109,154 @@ public struct CustomPlacesStore: Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 }
+
+/// Manages persisted custom server bookmark folders and folder-level rename/delete operations.
+public enum ServerFolderManager: Sendable {
+    public static let defaultFoldersKey = "com.aethernative.AetherTransfer.customServerFolders"
+
+    public static func normalizedFolderName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "未分组", trimmed != "Ungrouped" else {
+            return nil
+        }
+        return trimmed
+    }
+
+    public static func loadFolders(
+        defaults: UserDefaults = .standard,
+        key: String = defaultFoldersKey
+    ) -> [String] {
+        let stored = defaults.stringArray(forKey: key) ?? []
+        return sanitizedFolders(stored)
+    }
+
+    public static func saveFolders(
+        _ folders: [String],
+        defaults: UserDefaults = .standard,
+        key: String = defaultFoldersKey
+    ) {
+        defaults.set(sanitizedFolders(folders), forKey: key)
+    }
+
+    @discardableResult
+    public static func addFolder(_ rawName: String, folders: inout [String]) -> String? {
+        guard let clean = normalizedFolderName(rawName) else { return nil }
+        if !folders.contains(clean) {
+            folders.append(clean)
+        }
+        folders = sanitizedFolders(folders)
+        return clean
+    }
+
+    @discardableResult
+    public static func renameFolder(
+        from oldName: String,
+        to rawNewName: String,
+        folders: inout [String],
+        profiles: inout [ServerProfile]
+    ) -> Bool {
+        guard let cleanOld = normalizedFolderName(oldName),
+              let cleanNew = normalizedFolderName(rawNewName),
+              cleanOld != cleanNew else {
+            return false
+        }
+        var changed = false
+        if let existingIndex = folders.firstIndex(of: cleanOld) {
+            folders.remove(at: existingIndex)
+            changed = true
+        }
+        if !folders.contains(cleanNew) {
+            folders.append(cleanNew)
+        }
+        folders = sanitizedFolders(folders)
+
+        for idx in profiles.indices {
+            if profiles[idx].group.trimmingCharacters(in: .whitespacesAndNewlines) == cleanOld {
+                profiles[idx].group = cleanNew
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    @discardableResult
+    public static func deleteFolder(
+        _ folderName: String,
+        folders: inout [String],
+        profiles: inout [ServerProfile]
+    ) -> Bool {
+        guard let clean = normalizedFolderName(folderName) else { return false }
+        var changed = false
+        let originalCount = folders.count
+        folders.removeAll { $0 == clean }
+        if folders.count != originalCount {
+            changed = true
+        }
+        for idx in profiles.indices {
+            if profiles[idx].group.trimmingCharacters(in: .whitespacesAndNewlines) == clean {
+                profiles[idx].group = ""
+                changed = true
+            }
+        }
+        folders = sanitizedFolders(folders)
+        return changed
+    }
+
+    public static func mergedGroups(
+        profiles: [ServerProfile],
+        customFolders: [String],
+        includeEmptyCustomFolders: Bool
+    ) -> (named: [ServerProfileGroup], ungrouped: [ServerProfile]) {
+        let grouped = ServerProfile.grouped(profiles)
+        var byName: [String: [ServerProfile]] = [:]
+        var ungrouped: [ServerProfile] = []
+        for group in grouped {
+            if group.groupName == "未分组" {
+                ungrouped.append(contentsOf: group.profiles)
+            } else {
+                byName[group.groupName] = group.profiles
+            }
+        }
+        if includeEmptyCustomFolders {
+            for folder in sanitizedFolders(customFolders) where byName[folder] == nil {
+                byName[folder] = []
+            }
+        }
+        let sortedNames = byName.keys.sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+        let named = sortedNames.map { ServerProfileGroup(groupName: $0, profiles: byName[$0] ?? []) }
+        return (named, ungrouped)
+    }
+
+    private static func sanitizedFolders(_ rawList: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for item in rawList {
+            guard let clean = normalizedFolderName(item), !seen.contains(clean) else { continue }
+            seen.insert(clean)
+            result.append(clean)
+        }
+        return result.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+}
+
+/// Persists the last-used Quick Connect transfer protocol in UserDefaults.
+public enum QuickConnectPreferences: Sendable {
+    public static let lastProtocolKey = "com.aethernative.AetherTransfer.lastQuickConnectProtocol"
+
+    public static func loadLastProtocol(defaults: UserDefaults = .standard) -> TransferProtocol {
+        guard let raw = defaults.string(forKey: lastProtocolKey),
+              let parsed = TransferProtocol(rawValue: raw) else {
+            return .sftp
+        }
+        return parsed
+    }
+
+    public static func saveLastProtocol(
+        _ protocolKind: TransferProtocol,
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.set(protocolKind.rawValue, forKey: lastProtocolKey)
+    }
+}

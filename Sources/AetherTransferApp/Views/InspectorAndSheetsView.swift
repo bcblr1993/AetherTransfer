@@ -1794,6 +1794,9 @@ struct SSHKeyManagerSheet: View {
     @State private var comment = "\(NSUserName())@AetherTransfer"
     @State private var passphrase = ""
     @State private var errorMessage: String?
+    @State private var keyActionError: String?
+    @State private var copyPrivateKeyTarget: SSHKeyPairItem?
+    @State private var deletingKeyTarget: SSHKeyPairItem?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1812,6 +1815,9 @@ struct SSHKeyManagerSheet: View {
                 .frame(width: 260)
 
                 if activeTab == .localKeys {
+                    Button(L10n.tr("导入 SSH 密钥文件…", "Import SSH Key File…")) {
+                        importSSHKeyFile()
+                    }
                     Button(L10n.tr("刷新", "Refresh")) {
                         keys = SSHKeyManager.listKeys()
                     }
@@ -1849,21 +1855,119 @@ struct SSHKeyManagerSheet: View {
             .padding(14)
             .background(.ultraThinMaterial)
         }
-        .frame(width: 720, height: 470)
+        .frame(width: 760, height: 500)
+        .alert(
+            L10n.tr("您想将专用密钥拷贝到剪贴板吗？", "Do you want to copy the private key to the clipboard?"),
+            isPresented: Binding(
+                get: { copyPrivateKeyTarget != nil },
+                set: { if !$0 { copyPrivateKeyTarget = nil } }
+            ),
+            presenting: copyPrivateKeyTarget
+        ) { target in
+            Button(L10n.tr("拷贝专用密钥", "Copy Private Key"), role: .destructive) {
+                copyPrivateKeyTarget = nil
+                copyPrivateKeyConfirmed(target)
+            }
+            Button(L10n.tr("取消", "Cancel"), role: .cancel) {
+                copyPrivateKeyTarget = nil
+            }
+        } message: { target in
+            Text(L10n.tr(
+                "专用密钥属于高度敏感凭据，复制到系统剪贴板后可能被其他应用读取。确定要拷贝「\(target.name)」的专用密钥吗？",
+                "Private keys are highly sensitive credentials and may be readable by other apps on the clipboard. Copy private key for \"\(target.name)\"?"
+            ))
+        }
+        .alert(
+            L10n.tr("删除 SSH 密钥？", "Delete SSH Key?"),
+            isPresented: Binding(
+                get: { deletingKeyTarget != nil },
+                set: { if !$0 { deletingKeyTarget = nil } }
+            ),
+            presenting: deletingKeyTarget
+        ) { target in
+            Button(L10n.tr("删除密钥", "Delete Key"), role: .destructive) {
+                deletingKeyTarget = nil
+                deleteKeyConfirmed(target)
+            }
+            Button(L10n.tr("取消", "Cancel"), role: .cancel) {
+                deletingKeyTarget = nil
+            }
+        } message: { target in
+            Text(L10n.tr(
+                "确定要永久删除「\(target.name)」及其关联的公钥文件吗？此操作无法撤销。",
+                "Permanently delete \"\(target.name)\" and its associated public key file from disk? This cannot be undone."
+            ))
+        }
+    }
+
+    private func importSSHKeyFile() {
+        keyActionError = nil
+        let panel = NSOpenPanel()
+        panel.title = L10n.tr("导入 SSH 密钥文件", "Import SSH Key File")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        let sshDir = SSHKeyManager.defaultSSHDirectory()
+        if FileManager.default.fileExists(atPath: sshDir.path) {
+            panel.directoryURL = sshDir
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let imported = try SSHKeyManager.importKeyFile(from: url)
+            keys = SSHKeyManager.listKeys()
+            workspace.flashNotice(L10n.tr("已导入 SSH 密钥「\(imported.name)」", "Imported SSH key \"\(imported.name)\""))
+        } catch {
+            keyActionError = error.localizedDescription
+        }
+    }
+
+    private func copyPrivateKeyConfirmed(_ item: SSHKeyPairItem) {
+        keyActionError = nil
+        do {
+            // Security: read on demand only after explicit user confirmation; never log private key content.
+            let privateKeyText = try SSHKeyManager.readPrivateKeyContent(at: item.privateKeyPath)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(privateKeyText, forType: .string)
+            workspace.flashNotice(L10n.tr("已将专用密钥「\(item.name)」拷贝到剪贴板", "Copied private key \"\(item.name)\" to clipboard"))
+        } catch {
+            keyActionError = error.localizedDescription
+        }
+    }
+
+    private func deleteKeyConfirmed(_ item: SSHKeyPairItem) {
+        keyActionError = nil
+        do {
+            try SSHKeyManager.deleteKeyPair(item)
+            keys = SSHKeyManager.listKeys()
+            workspace.flashNotice(L10n.tr("已删除 SSH 密钥「\(item.name)」", "Deleted SSH key \"\(item.name)\""))
+        } catch {
+            keyActionError = error.localizedDescription
+        }
     }
 
     private var localKeyPairsBody: some View {
         HSplitView {
             // Existing Keys List
             VStack(alignment: .leading, spacing: 8) {
-                Text(L10n.tr("本机已有密钥对 (\(keys.count))", "Existing Key Pairs (\(keys.count))"))
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 10)
+                HStack {
+                    Text(L10n.tr("本机已有密钥对 (\(keys.count))", "Existing Key Pairs (\(keys.count))"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+
+                if let keyActionError {
+                    Text(keyActionError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 12)
+                }
 
                 List(keys) { item in
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         HStack {
                             Text(item.name)
                                 .font(.headline)
@@ -1878,16 +1982,47 @@ struct SSHKeyManagerSheet: View {
                         Text(item.privateKeyPath)
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
-                        HStack {
-                            Button(L10n.tr("复制公钥 (.pub)", "Copy Public Key")) {
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        if !item.fingerprint.isEmpty {
+                            Text(item.fingerprint)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.primary.opacity(0.05))
+                                .cornerRadius(4)
+                                .textSelection(.enabled)
+                        } else {
+                            Text(L10n.tr("SHA-256 指纹不可用", "SHA-256 fingerprint unavailable"))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+
+                        HStack(spacing: 6) {
+                            Button(L10n.tr("拷贝公用密钥", "Copy Public Key")) {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(item.publicKeyContent, forType: .string)
                                 workspace.flashNotice(L10n.tr("已复制公钥 \(item.name).pub", "Copied public key \(item.name).pub"))
                             }
                             .controlSize(.small)
+                            .disabled(item.publicKeyContent.isEmpty)
+
+                            Button(L10n.tr("拷贝专用密钥…", "Copy Private Key…")) {
+                                copyPrivateKeyTarget = item
+                            }
+                            .controlSize(.small)
 
                             Button(L10n.tr("在访达中显示", "Reveal in Finder")) {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.privateKeyPath)])
+                            }
+                            .controlSize(.small)
+
+                            Spacer(minLength: 4)
+
+                            Button(L10n.tr("删除密钥", "Delete Key"), role: .destructive) {
+                                deletingKeyTarget = item
                             }
                             .controlSize(.small)
                         }
@@ -1896,7 +2031,7 @@ struct SSHKeyManagerSheet: View {
                     .padding(.vertical, 4)
                 }
             }
-            .frame(minWidth: 320)
+            .frame(minWidth: 380)
 
             // Generate New Key Form
             Form {

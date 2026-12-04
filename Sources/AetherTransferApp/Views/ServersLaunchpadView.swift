@@ -341,6 +341,12 @@ struct ServersLaunchpadView: View {
 
     @State private var showNewGroupPopover = false
     @State private var newGroupName = ""
+    @State private var moveSelectedIntoNewGroup = false
+    @State private var fallbackCustomFolders: [String] = ServerFolderManager.loadFolders()
+    @State private var renamingFolderTarget: String?
+    @State private var renameFolderInput = ""
+    @State private var deletingFolderTarget: String?
+    @State private var showExportOptionsDialog = false
     @State private var deletingProfile: ServerProfile?
     @State private var copyFeedbackMessage: String?
     @State private var copyFeedbackToken = 0
@@ -349,7 +355,7 @@ struct ServersLaunchpadView: View {
     @FocusState private var isSearchFieldFocused: Bool
 
     // Quick Connect state
-    @State private var qcProfile = ServerProfile()
+    @State private var qcProfile: ServerProfile
     @State private var qcPassword = ""
     @State private var qcPassphrase = ""
     @State private var qcSessionToken = ""
@@ -375,10 +381,23 @@ struct ServersLaunchpadView: View {
         self.onSwitchPaneSource = onSwitchPaneSource
         self.onConnectSharedServer = onConnectSharedServer
         self.onDropWithoutConnection = onDropWithoutConnection
+        let savedProtocol = QuickConnectPreferences.loadLastProtocol()
+        self._qcProfile = State(initialValue: ServerProfile(protocolKind: savedProtocol))
     }
 
     private var allProfiles: [ServerProfile] {
         workspace?.profiles ?? fallbackProfiles
+    }
+
+    private var customFolders: [String] {
+        workspace?.customServerFolders ?? fallbackCustomFolders
+    }
+
+    private var allAvailableFolderNames: [String] {
+        let profileGroups = allProfiles.compactMap { ServerFolderManager.normalizedFolderName($0.group) }
+        return Array(Set(customFolders + profileGroups)).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
     }
 
     private var effectiveSearchQuery: String {
@@ -436,17 +455,11 @@ struct ServersLaunchpadView: View {
     }
 
     private var partitionedGroups: (named: [ServerProfileGroup], ungrouped: [ServerProfile]) {
-        let grouped = ServerProfile.grouped(filteredProfiles)
-        var named: [ServerProfileGroup] = []
-        var ungrouped: [ServerProfile] = []
-        for group in grouped {
-            if group.groupName == "未分组" {
-                ungrouped.append(contentsOf: group.profiles)
-            } else {
-                named.append(group)
-            }
-        }
-        return (named, ungrouped)
+        ServerFolderManager.mergedGroups(
+            profiles: filteredProfiles,
+            customFolders: customFolders,
+            includeEmptyCustomFolders: effectiveSearchQuery.isEmpty
+        )
     }
 
     private var visibleOrderedBookmarks: [ServerProfile] {
@@ -537,8 +550,11 @@ struct ServersLaunchpadView: View {
                 fallbackProfiles = (try? ProfileStore().load()) ?? []
             }
         }
-        .onChange(of: qcProfile.protocolKind) { _, newKind in
-            qcProfile.port = newKind.defaultPort
+        .onChange(of: qcProfile.protocolKind) { oldKind, newKind in
+            if qcProfile.port == oldKind.defaultPort {
+                qcProfile.port = newKind.defaultPort
+            }
+            QuickConnectPreferences.saveLastProtocol(newKind)
         }
         .dropDestination(for: DroppedItem.self) { _, _ in
             onDropWithoutConnection()
@@ -564,6 +580,68 @@ struct ServersLaunchpadView: View {
             let label = displayName(for: profile)
             Text(L10n.tr("确定要删除书签「\(label)」吗？保存的钥匙串凭据也会一并移除。",
                          "Are you sure you want to delete bookmark \"\(label)\"? Saved Keychain credentials will also be removed."))
+        }
+        .alert(
+            L10n.tr("重命名文件夹", "Rename Folder"),
+            isPresented: Binding(
+                get: { renamingFolderTarget != nil },
+                set: { if !$0 { renamingFolderTarget = nil } }
+            ),
+            presenting: renamingFolderTarget
+        ) { oldName in
+            TextField(L10n.tr("文件夹名称", "Folder Name"), text: $renameFolderInput)
+            Button(L10n.tr("重命名", "Rename")) {
+                let target = renameFolderInput
+                renamingFolderTarget = nil
+                commitRenameFolder(from: oldName, to: target)
+            }
+            .disabled(ServerFolderManager.normalizedFolderName(renameFolderInput) == nil)
+            Button(L10n.tr("取消", "Cancel"), role: .cancel) {
+                renamingFolderTarget = nil
+            }
+        } message: { oldName in
+            Text(L10n.tr("为文件夹「\(oldName)」输入新的名称。", "Enter a new name for folder \"\(oldName)\"."))
+        }
+        .alert(
+            L10n.tr("删除文件夹？", "Delete Folder?"),
+            isPresented: Binding(
+                get: { deletingFolderTarget != nil },
+                set: { if !$0 { deletingFolderTarget = nil } }
+            ),
+            presenting: deletingFolderTarget
+        ) { folderName in
+            Button(L10n.tr("删除文件夹", "Delete Folder"), role: .destructive) {
+                deletingFolderTarget = nil
+                commitDeleteFolder(folderName)
+            }
+            Button(L10n.tr("取消", "Cancel"), role: .cancel) {
+                deletingFolderTarget = nil
+            }
+        } message: { folderName in
+            Text(L10n.tr(
+                "确定要删除文件夹「\(folderName)」吗？其中的服务器书签将移至未分组，不会被删除。",
+                "Delete folder \"\(folderName)\"? Bookmarks inside will move to Ungrouped and will not be deleted."
+            ))
+        }
+        .confirmationDialog(
+            L10n.tr("导出服务器", "Export Servers"),
+            isPresented: $showExportOptionsDialog,
+            titleVisibility: .visible
+        ) {
+            if let workspace {
+                Button(L10n.tr("不导出密码 (JSON)", "Without Passwords (JSON)")) {
+                    exportBookmarksJSON(workspace: workspace)
+                }
+                Button(L10n.tr("导出密码 (加密 .aethersync)", "With Passwords (Encrypted .aethersync)")) {
+                    workspace.showEncryptedSyncSheet = true
+                }
+            }
+            Button(L10n.tr("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(L10n.tr(
+                "选择导出的格式：纯 JSON 仅包含非秘密配置；加密保险箱 (.aethersync) 可安全包含密码与密钥口令。",
+                "Choose an export format: JSON excludes passwords; encrypted .aethersync securely includes saved passwords."
+            ))
         }
     }
 
@@ -825,6 +903,9 @@ struct ServersLaunchpadView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            folderContextMenu(for: groupName)
+        }
     }
 
     private func outlineBookmarkRow(_ profile: ServerProfile, indentLevel: Int) -> some View {
@@ -947,37 +1028,56 @@ struct ServersLaunchpadView: View {
         let expanded = isHistoryExpanded || (isSearching && !filteredHistoryItems.isEmpty)
         let latestLabel = filteredHistoryItems.first?.dateLabel ?? L10n.tr("暂无", "None")
 
-        Button {
-            isHistoryExpanded.toggle()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-                    .frame(width: 12)
+        HStack(spacing: 6) {
+            Button {
+                isHistoryExpanded.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .frame(width: 12)
 
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 18)
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 18)
 
-                Text(L10n.tr("历史记录", "History"))
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                    Text(L10n.tr("历史记录", "History"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
 
-                Spacer(minLength: 8)
-
-                Text(latestLabel)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 10)
-            .frame(height: 29)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            if !extraHistory.isEmpty, let workspace {
+                Button(L10n.tr("清除历史记录", "Clear History")) {
+                    workspace.clearConnectionHistory()
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            }
+
+            Text(latestLabel)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .frame(height: 29)
+        .contextMenu {
+            if let workspace {
+                Button(L10n.tr("清除历史记录", "Clear History"), role: .destructive) {
+                    workspace.clearConnectionHistory()
+                }
+                .disabled(extraHistory.isEmpty)
+            }
+        }
 
         if expanded {
             if filteredHistoryItems.isEmpty {
@@ -1034,6 +1134,22 @@ struct ServersLaunchpadView: View {
                 isOutlineFocused = true
             }
         )
+        .contextMenu {
+            Button(L10n.tr("连接", "Connect")) {
+                activeSelection = .history(item.id)
+                selectedBookmarkID = item.profileId
+                connectHistoryItem(item)
+            }
+            if let workspace {
+                Button(L10n.tr("从历史记录移除", "Remove from History")) {
+                    workspace.removeConnectionHistoryEntry(id: item.id)
+                }
+                Divider()
+                Button(L10n.tr("清除历史记录", "Clear History"), role: .destructive) {
+                    workspace.clearConnectionHistory()
+                }
+            }
+        }
     }
 
     private var emptyBookmarksHintRow: some View {
@@ -1117,6 +1233,9 @@ struct ServersLaunchpadView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            folderContextMenu(for: group.groupName)
+                        }
 
                         if expanded {
                             LazyVGrid(columns: gridColumns, spacing: 14) {
@@ -1211,6 +1330,35 @@ struct ServersLaunchpadView: View {
             copyConnectionInfo(for: profile, includePassword: true)
         }
 
+        Menu(L10n.tr("移至文件夹", "Move to Folder")) {
+            let currentGroup = ServerFolderManager.normalizedFolderName(profile.group)
+            Button {
+                moveBookmark(profile, toFolder: "")
+            } label: {
+                HStack {
+                    if currentGroup == nil {
+                        Image(systemName: "checkmark")
+                    }
+                    Text(L10n.tr("未分组", "Ungrouped"))
+                }
+            }
+            if !allAvailableFolderNames.isEmpty {
+                Divider()
+                ForEach(allAvailableFolderNames, id: \.self) { folderName in
+                    Button {
+                        moveBookmark(profile, toFolder: folderName)
+                    } label: {
+                        HStack {
+                            if currentGroup == folderName {
+                                Image(systemName: "checkmark")
+                            }
+                            Text(folderName)
+                        }
+                    }
+                }
+            }
+        }
+
         Menu(L10n.tr("颜色标签", "Color Tag")) {
             let currentTag = ServerColorTag(tagString: profile.colorTag)
             ForEach(ServerColorTag.allCases) { tag in
@@ -1256,7 +1404,8 @@ struct ServersLaunchpadView: View {
             .accessibilityLabel(L10n.tr("添加服务器书签", "Add Server Bookmark"))
 
             Button {
-                newGroupName = selectedProfile?.group ?? ""
+                newGroupName = ""
+                moveSelectedIntoNewGroup = (selectedProfile != nil)
                 showNewGroupPopover = true
             } label: {
                 Image(systemName: "folder.badge.plus")
@@ -1265,8 +1414,8 @@ struct ServersLaunchpadView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .help(L10n.tr("新建分组文件夹…", "New Group Folder…"))
-            .accessibilityLabel(L10n.tr("新建分组文件夹", "New Group Folder"))
+            .help(L10n.tr("新建文件夹…", "New Folder…"))
+            .accessibilityLabel(L10n.tr("新建文件夹", "New Folder"))
             .popover(isPresented: $showNewGroupPopover, arrowEdge: .top) {
                 newGroupPopoverContent
             }
@@ -1305,14 +1454,19 @@ struct ServersLaunchpadView: View {
                 }
                 if let workspace {
                     Divider()
+                    Button(L10n.tr("新建文件夹…", "New Folder…")) {
+                        newGroupName = ""
+                        moveSelectedIntoNewGroup = false
+                        showNewGroupPopover = true
+                    }
                     Button(L10n.tr("导入服务器书签…", "Import Server Bookmarks…")) {
                         workspace.v3UIStore.showImportServersSheet = true
                     }
                     Button(L10n.tr("从 ~/.ssh/config 导入主机", "Import ~/.ssh/config Hosts")) {
                         _ = workspace.importSSHConfigHosts()
                     }
-                    Button(L10n.tr("导出书签 (JSON)…", "Export Bookmarks (JSON)…")) {
-                        exportBookmarksJSON(workspace: workspace)
+                    Button(L10n.tr("导出服务器…", "Export Servers…")) {
+                        showExportOptionsDialog = true
                     }
                     Divider()
                     Button(L10n.tr("SSH 密钥管理器…", "SSH Key Manager…")) {
@@ -1343,19 +1497,27 @@ struct ServersLaunchpadView: View {
 
     private var newGroupPopoverContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(selectedProfile != nil
-                 ? L10n.tr("移动所选服务器到分组", "Move Selected Server to Group")
-                 : L10n.tr("新建服务器分组", "New Server Group"))
+            Text(L10n.tr("新建文件夹", "New Folder"))
                 .font(.headline)
 
             TextField(
-                L10n.tr("分组名称（例如：生产环境）", "Group name (e.g. Production)"),
+                L10n.tr("文件夹名称（例如：生产环境）", "Folder name (e.g. Production)"),
                 text: $newGroupName
             )
             .textFieldStyle(.roundedBorder)
             .frame(width: 240)
             .onSubmit {
                 commitNewGroup()
+            }
+
+            if let selectedProfile {
+                Toggle(
+                    L10n.tr("将「\(displayName(for: selectedProfile))」移入此文件夹",
+                            "Move \"\(displayName(for: selectedProfile))\" into this folder"),
+                    isOn: $moveSelectedIntoNewGroup
+                )
+                .toggleStyle(.checkbox)
+                .font(.caption)
             }
 
             HStack {
@@ -1366,14 +1528,35 @@ struct ServersLaunchpadView: View {
 
                 Spacer()
 
-                Button(selectedProfile != nil ? L10n.tr("应用", "Apply") : L10n.tr("创建并添加服务器…", "Create & Add Server…")) {
+                Button(L10n.tr("创建文件夹", "Create Folder")) {
                     commitNewGroup()
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(newGroupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(ServerFolderManager.normalizedFolderName(newGroupName) == nil)
             }
         }
         .padding(14)
+    }
+
+    @ViewBuilder
+    private func folderContextMenu(for folderName: String) -> some View {
+        if let workspace {
+            Button(L10n.tr("在此文件夹新建服务器…", "New Server in Folder…")) {
+                workspace.editingProfile = ServerProfile(
+                    group: folderName,
+                    protocolKind: QuickConnectPreferences.loadLastProtocol()
+                )
+                showConnect = true
+            }
+        }
+        Button(L10n.tr("重命名文件夹…", "Rename Folder…")) {
+            renameFolderInput = folderName
+            renamingFolderTarget = folderName
+        }
+        Divider()
+        Button(L10n.tr("删除文件夹", "Delete Folder"), role: .destructive) {
+            deletingFolderTarget = folderName
+        }
     }
 
     // MARK: - Quick Connect Tab
@@ -1427,7 +1610,8 @@ struct ServersLaunchpadView: View {
 
             HStack {
                 Button(L10n.tr("重置表单", "Reset")) {
-                    qcProfile = ServerProfile()
+                    let restoredProtocol = QuickConnectPreferences.loadLastProtocol()
+                    qcProfile = ServerProfile(protocolKind: restoredProtocol)
                     qcPassword = ""
                     qcPassphrase = ""
                     qcSessionToken = ""
@@ -1486,18 +1670,61 @@ struct ServersLaunchpadView: View {
     }
 
     private func commitNewGroup() {
-        let trimmed = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let cleanName = ServerFolderManager.normalizedFolderName(newGroupName) else { return }
         showNewGroupPopover = false
 
-        if let selectedProfile, let workspace,
-           let idx = workspace.profiles.firstIndex(where: { $0.id == selectedProfile.id }) {
-            workspace.profiles[idx].group = trimmed
-            workspace.persist()
-            collapsedGroups.remove(trimmed)
+        if let workspace {
+            _ = workspace.createServerFolder(cleanName)
+            if moveSelectedIntoNewGroup,
+               let selectedProfile,
+               let idx = workspace.profiles.firstIndex(where: { $0.id == selectedProfile.id }) {
+                workspace.profiles[idx].group = cleanName
+                workspace.persist()
+            }
         } else {
-            workspace?.editingProfile = ServerProfile(group: trimmed)
-            showConnect = true
+            _ = ServerFolderManager.addFolder(cleanName, folders: &fallbackCustomFolders)
+            ServerFolderManager.saveFolders(fallbackCustomFolders)
+        }
+        collapsedGroups.remove(cleanName)
+    }
+
+    private func commitRenameFolder(from oldName: String, to newName: String) {
+        guard let cleanNew = ServerFolderManager.normalizedFolderName(newName) else { return }
+        if let workspace {
+            _ = workspace.renameServerFolder(from: oldName, to: cleanNew)
+        } else {
+            var emptyProfiles = fallbackProfiles
+            if ServerFolderManager.renameFolder(from: oldName, to: cleanNew, folders: &fallbackCustomFolders, profiles: &emptyProfiles) {
+                fallbackProfiles = emptyProfiles
+                ServerFolderManager.saveFolders(fallbackCustomFolders)
+            }
+        }
+        if collapsedGroups.remove(oldName) != nil {
+            collapsedGroups.insert(cleanNew)
+        }
+    }
+
+    private func commitDeleteFolder(_ folderName: String) {
+        if let workspace {
+            _ = workspace.deleteServerFolder(folderName)
+        } else {
+            var emptyProfiles = fallbackProfiles
+            if ServerFolderManager.deleteFolder(folderName, folders: &fallbackCustomFolders, profiles: &emptyProfiles) {
+                fallbackProfiles = emptyProfiles
+                ServerFolderManager.saveFolders(fallbackCustomFolders)
+            }
+        }
+        collapsedGroups.remove(folderName)
+    }
+
+    private func moveBookmark(_ profile: ServerProfile, toFolder folderName: String) {
+        guard let workspace else { return }
+        if let idx = workspace.profiles.firstIndex(where: { $0.id == profile.id }) {
+            workspace.profiles[idx].group = folderName
+            if !folderName.isEmpty {
+                _ = workspace.createServerFolder(folderName)
+            }
+            workspace.persist()
         }
     }
 
@@ -1651,6 +1878,7 @@ struct ServersLaunchpadView: View {
             var targetProfile = qcProfile
             targetProfile.id = UUID()
             try targetProfile.validate()
+            QuickConnectPreferences.saveLastProtocol(targetProfile.protocolKind)
             let creds = Credentials(
                 password: qcPassword,
                 passphrase: qcPassphrase,
@@ -2212,7 +2440,7 @@ struct ConnectionView: View {
             self._save = State(initialValue: true)
         } else {
             self.isEditing = false
-            self._profile = State(initialValue: ServerProfile())
+            self._profile = State(initialValue: ServerProfile(protocolKind: QuickConnectPreferences.loadLastProtocol()))
             self._password = State(initialValue: "")
             self._passphrase = State(initialValue: "")
             self._sessionToken = State(initialValue: "")
@@ -2348,6 +2576,9 @@ struct ConnectionView: View {
                     do {
                         let credentials = currentCredentials()
                         try profile.validate()
+                        if !isEditing {
+                            QuickConnectPreferences.saveLastProtocol(profile.protocolKind)
+                        }
                         if save {
                             try workspace.save(profile, credentials: credentials, remember: remember)
                         }
@@ -2368,6 +2599,9 @@ struct ConnectionView: View {
         .onChange(of: profile.protocolKind) { oldKind, newKind in
             if !isEditing || profile.port == oldKind.defaultPort {
                 profile.port = newKind.defaultPort
+            }
+            if !isEditing {
+                QuickConnectPreferences.saveLastProtocol(newKind)
             }
         }
     }

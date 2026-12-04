@@ -2,6 +2,20 @@
 
 依据：本机 Transmit 协议菜单与 Panic 官方功能/协议文档（2026-10-07）。目标是等价的文件传输工作流，使用自己的品牌、代码与原生 macOS 26 Liquid Glass 设计。
 
+## 已完成对齐（v0.8.0 Transmit 5 严格对齐）
+
+- **高级文件规则与内联规则测试器（`FileRulesEngine.swift` / `SyncAndRulesView.swift`）**：
+  - 新增 `RuleField.kind`（`RuleFileKind`：文件夹、图片、归档、代码、文本、音频、视频、PDF、文档、其他）、`RuleSizeUnit`（`Bytes` / `KB` / `MB` / `GB`）体积单位，以及相对修改时间谓词 `withinLast` / `notWithinLast`（搭配 `RuleDateUnit`：天/周/月）。
+  - `RulesSettingsView` 内置 `inlineRuleTesterBar` 实时测试示例文件名、大小与修改时间，即时验证规则集合是否跳过或命中。
+- **同步预览筛选、安全守卫与实时汇总（`SyncEngine.swift` / `SyncAndRulesView.swift`）**：
+  - `SyncSheet` 新增基于 `SyncPreviewFilter` 的分类筛选胶囊（全部 / 上传 / 下载 / 删除 / 冲突 / 跳过）以及执行前基于 `SyncSafetyAdvisor` 的高风险目标确认弹窗（守护 `/`、`/System`、`/Library`、`/Applications`、`/Users`、主目录 `>= 50` 项、启用删除与 `>= 50` 项或 `>= 500 MiB` 大批量变更）。
+  - 同步执行过程实时展示进度条与完成摘要（`SyncPlan.summaryLine`）。
+- **SSH 密钥管理器私钥导入、指纹与删除（`SSHConfigAndKeys.swift` / `InspectorAndSheetsView.swift`）**：
+  - 新增 `SSHKeyManager.importKeyFile`（通过 `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW` 强制 `0o600` 权限，拒绝符号链接、`>64 KiB` 文件及无有效私钥头的文件），支持展示 SHA-256 指纹、复制公钥、二次确认弹窗后复制私钥（永不写入日志）及删除密钥。
+- **服务器文件夹、清除历史、安全导出与多选复制（`Storage.swift` / `ServersLaunchpadView.swift` / `FileSelectionCopyFormatter.swift` / `OutlineFileTableView.swift`）**：
+  - 新增 `ServerFolderManager` 自定义服务器文件夹创建/重命名/删除、启动台清除连接历史、纯 JSON（不含密码）与加密 `.aethersync` 导出选择弹窗，以及 `QuickConnectPreferences` 记忆上次快速连接协议。
+  - 文件浏览器与菜单栏支持多选复制路径（`⇧⌘C`）与剥离 URL userinfo 的多选复制 URL（`⌃⌘C`）。
+
 ## 已完成对齐（v0.7.1 用户体验与传输稳定性修复）
 
 - **单实例更新重启闭环（`AutoUpdater.swift` / `AetherTransferApp.swift`）**：
@@ -133,7 +147,8 @@
 7. Option C Glacier Light 图标、全局网络代理与 TCP Keep-Alive、规则化云上传请求头、非阻塞文件对比（`⌥⌘=`）、本地访达标签、`Open With`、`Share…` 与默认 FTP/SFTP 客户端设置。（已完成 `v0.6.0`）
 8. Option 1 3D 航天飞机图标、应用内更新原子替换修复、本地/远程递归搜索（`⇧⌘F`）、语法高亮代码编辑器（行号与 `⌘L` 跳至行）、多窗口工作区（`⌘N`）、忽略规则传输、浏览器预览（`⌥⌘B`）/ Web URL、同步预设与 `aethertransfer://` 自动化 URL、服务器副本及启动行为设置。（已完成 `v0.7.0`）
 9. 用户体验与 FTP 传输稳定性修复：单实例更新重启（`--replacing-pid`）、高填充 Option 1 3D 航天飞机图标优化、FTP/FTPS 上传兼容性增强（`SKIP_PASV_IP` / `EPSV->PASV` / ASCII 与续传大小修复 / `STOR` 回退）、密码显隐切换与右键复制连接信息。（已完成 `v0.7.1`）
-10. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
+10. Transmit 5 严格对齐收官：规则 `Kind` / `KB/MB/GB` / 相对时间与规则测试器、同步预览筛选与 `SyncSafetyAdvisor` 安全守卫、SSH 私钥导入（`0o600`）/ 指纹 / 删除、自定义服务器文件夹、清除历史、JSON / `.aethersync` 导出、快速连接协议记忆及多选复制路径（`⇧⌘C`）/ URL（`⌃⌘C`）。（已完成 `v0.8.0`）
+11. 消费级 OAuth 云盘集成与真机账号长稳验收。（后续版本）
 
 参考：
 - https://help.panic.com/transmit/transmit5/features/

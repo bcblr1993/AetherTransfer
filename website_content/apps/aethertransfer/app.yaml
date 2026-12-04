@@ -1,5 +1,5 @@
 name: AetherTransfer
-version: "0.7.1"
+version: "0.8.0"
 order: 9
 repo: https://github.com/bcblr1993/AetherTransfer
 icon: ./media/icon.png
@@ -23,8 +23,8 @@ cardStats:
   - value: "本机 / Local"
     label: { zh: Keychain 凭据 · 脱敏日志 · 无追踪, en: "Keychain · Redacted Logs · No Tracking" }
 notice:
-  zh: "0.7.1 新增单实例更新重启（--replacing-pid 自动终止旧进程）、优化高填充 3D 航天飞机 Dock 图标、增强 FTP/FTPS 上传兼容性（跳过 PASV 内网 IP、EPSV->PASV 回退、ASCII/续传大小修复与直传 STOR 回退），并在连接与代理编辑器新增密码显隐切换与服务器右键复制连接信息。"
-  en: "Version 0.7.1 adds single-instance update relaunch (--replacing-pid prior-instance termination), refines the high-fill 3D Shuttle Dock icon, hardens FTP/FTPS uploads (skip PASV IP, EPSV->PASV retry, ASCII/resume size fix, direct STOR fallback), adds password reveal toggles across connection/proxy editors, and adds right-click Copy Connection Info."
+  zh: "0.8.0 完成 Transmit 5 严格对齐：文件规则新增种类（Kind）、KB/MB/GB 单位、相对时间谓词与内联规则测试器；目录同步新增预览筛选胶囊、SyncSafetyAdvisor 安全守卫与实时汇总；SSH 密钥管理器支持 0o600 私钥导入、SHA-256 指纹与删除；支持自定义服务器文件夹、清除历史、JSON/加密保险箱导出、快速连接协议记忆与多选复制路径（⇧⌘C）/ URL（⌃⌘C）。"
+  en: "Version 0.8.0 completes strict Transmit 5 parity: File Rules Kind predicate, KB/MB/GB size units, relative date rules, and inline Rule Tester; Synchronize preview filter pills, SyncSafetyAdvisor safety guards, and live progress/summary; SSH Key Manager private key import (0o600), SHA-256 fingerprints, copy public/private key, and delete; custom server folders, Clear History, JSON vs .aethersync export, Quick Connect protocol memory, and multi-select Copy Path (⇧⌘C) / Copy URL (⌃⌘C)."
 hero:
   eyebrow: { zh: 文件传输 · 原生 Mac, en: File transfer · Native Mac }
   title: { zh: "文件两端，\n尽在掌握。", en: "Two sides.\nOne clear workspace." }
@@ -47,28 +47,28 @@ features:
     - kicker: { zh: "浏览与视图", en: "Browse & Views" }
       title: { zh: "多窗口双栏、NSOutlineView 树形浏览与递归搜索", en: "Multi-window panes, NSOutlineView tree, and recursive search" }
       body:
-        zh: 移除常驻侧边栏，支持独立多窗口工作区（⌘N / 标签页移至新窗口）与启动行为设置；采用 38pt 统一标题栏标签页与 Places 快捷栏（⌥⌘P 一键收藏文件夹），提供原生 NSOutlineView 三列树形列表（访达标签圆点、打开方式、原生共享与浏览器预览 ⌥⌘B）、级联 Miller 分栏、缩略图网格与画廊预览及本地/远程递归文件搜索（⇧⌘F）。高密度 Server Outline 集成颜色标签、服务器副本、密码明文切换、右键复制连接信息、文件夹关联、Bonjour 局域网发现、非秘密连接历史与多客户端书签导入。
-        en: Drops the permanent sidebar for multi-window workspaces (⌘N / Move Tab to New Window), customizable Startup Behavior, a 38pt unified titlebar tab strip, and a compact Places bar (⌥⌘P Add to Places), pairing a native NSOutlineView 3-column tree (Finder Tags, Open With, Share…, Preview in Browser ⌥⌘B) with Miller Columns, Thumbnail Grid, Gallery Split views, and local/remote Recursive Search (⇧⌘F). The Server Outline adds color tags, Duplicate Server, password reveal toggles, right-click Copy Connection Info, Folder Linking, Bonjour LAN discovery, secret-free Connection History, and multi-client bookmark importers.
+        zh: 移除常驻侧边栏，支持独立多窗口工作区（⌘N / 标签页移至新窗口）与启动行为设置；采用 38pt 统一标题栏标签页与 Places 快捷栏（⌥⌘P 一键收藏文件夹），提供原生 NSOutlineView 三列树形列表（访达标签圆点、打开方式、原生共享、浏览器预览 ⌥⌘B、多选复制路径 ⇧⌘C 与复制 URL ⌃⌘C）、级联 Miller 分栏、缩略图网格与画廊预览及本地/远程递归文件搜索（⇧⌘F）。高密度 Server Outline 集成自定义服务器文件夹管理、清除历史、纯 JSON/加密保险箱导出选择、快速连接协议记忆、颜色标签、服务器副本、密码明文切换、右键复制连接信息、文件夹关联、Bonjour 局域网发现、非秘密连接历史与多客户端书签导入。
+        en: Drops the permanent sidebar for multi-window workspaces (⌘N / Move Tab to New Window), customizable Startup Behavior, a 38pt unified titlebar tab strip, and a compact Places bar (⌥⌘P Add to Places), pairing a native NSOutlineView 3-column tree (Finder Tags, Open With, Share…, Preview in Browser ⌥⌘B, multi-select Copy Path ⇧⌘C & Copy URL ⌃⌘C) with Miller Columns, Thumbnail Grid, Gallery Split views, and local/remote Recursive Search (⇧⌘F). The Server Outline adds custom folder management, Clear History, JSON vs encrypted .aethersync export, Quick Connect last-protocol memory, color tags, Duplicate Server, password reveal toggles, right-click Copy Connection Info, Folder Linking, Bonjour LAN discovery, secret-free Connection History, and multi-client bookmark importers.
     - kicker: { zh: "传输与日志", en: "Transfer & Log" }
       title: { zh: "Transfers 弹出面板、2×2 冲突矩阵与网络代理", en: "Transfers popover, 2×2 conflict matrix, and network proxy" }
       body:
         zh: 标题栏 ⇅ 按钮实时呈现进度环与活跃计数，点击展开 Transfers 弹出面板或分离为独立窗口，支持 24pt 活动栏与分栏状态栏；上传/下载文件与文件夹可独立设置替换、Resume 续传、Merge 合并与出错继续策略，并支持忽略跳过规则直接传输、全局 HTTP/HTTPS/SOCKS 代理（Keychain 凭据）、TCP Keep-Alive、安全 Zip 解压与脱敏协议日志。
         en: The titlebar ⇅ button shows a live progress ring opening a Transfers popover or detached window, alongside a toggleable 24pt Activity Bar and split Status Bar; upload/download file and folder conflicts can be configured independently (Replace, Resume, Merge, Continue After Error), with Transfer Without Rules, global HTTP/HTTPS/SOCKS proxy (Keychain auth), TCP Keep-Alive, Zip-Slip-safe extraction, and redacted Transcript logs.
     - kicker: { zh: 同步与规则, en: Sync & Rules }
-      title: { zh: "文件对比、同步预设与云上传请求头规则", en: "File compare, sync presets, and cloud upload headers" }
+      title: { zh: "文件对比、同步安全守卫与高级规则", en: "File compare, sync safety guards, and advanced rules" }
       body:
-        zh: 新增后台非阻塞文件对比面板（⌥⌘=），支持逐行文本差异、Unified Patch 导出与二进制 SHA-256 校验对比；单向或双向目录同步支持同步预设保存与一键预演、时间偏移补偿、最近修改窗口、跟随符号链接、Simulate 干跑预览及 CSV 导出。自定义 Skip Rules、ASCII 扩展名与云存储自定义上传请求头统一作用于传输与同步。
-        en: Includes an off-main-thread File Compare sheet (⌥⌘=) with line-by-line diffs, unified patch export, and binary SHA-256 comparison; one-way or two-way sync plans add reusable preview-first Sync Presets, time-offset compensation, modified-within filters, follow-symlinks, Simulate dry-run mode, and CSV export. Custom Skip Rules, ASCII extensions, and sanitized Cloud Upload Header Rules apply across transfers and sync.
+        zh: 新增后台非阻塞文件对比面板（⌥⌘=），支持逐行文本差异、Unified Patch 导出与二进制 SHA-256 校验对比；单向或双向目录同步支持预览分类筛选胶囊（全部/上传/下载/删除/冲突/跳过）、高风险目录/删除/大批量变更安全确认弹窗（SyncSafetyAdvisor）、实时进度与汇总、同步预设保存、时间偏移补偿、最近修改窗口、跟随符号链接、Simulate 干跑预览及 CSV 导出。文件规则引擎支持种类（Kind）分类、KB/MB/GB 单位、相对时间谓词与内联规则测试器，并与 ASCII 扩展名及云存储上传请求头统一作用于传输与同步。
+        en: Includes an off-main-thread File Compare sheet (⌥⌘=) with line-by-line diffs, unified patch export, and binary SHA-256 comparison; one-way or two-way sync plans add preview category filter pills, SyncSafetyAdvisor pre-flight safety confirmation alerts, live progress/summary reporting, reusable Sync Presets, time-offset compensation, modified-within filters, follow-symlinks, Simulate dry-run mode, and CSV export. File Rules adds Kind classification, KB/MB/GB size units, relative date predicates, and an inline Rule Tester alongside ASCII extensions and Cloud Upload Header Rules.
     - kicker: { zh: 检查器与编辑, en: Inspector & Edit }
       title: { zh: "三标签检查器与 16 语言语法高亮代码编辑器", en: "3-tab Inspector and 16-language syntax-highlighted editor" }
       body:
         zh: 检查器（⌘I）提供文件夹大小计算、分块 SHA-256 / MD5 校验、递归 POSIX 权限、云端元数据与 Presigned / SAS 链接；内置编辑器升级为原生 NSTextView 代码编辑器，支持 16 种语言语法高亮、行号栏、跳至行（⌘L）、查找替换（⌘F）、自动换行与多字符编码（UTF-8/UTF-16/ISO-8859-1/GB18030），Files 偏好支持按扩展名指定外部编辑器并保存自动回传。
         en: The 3-tab Inspector (⌘I) provides Folder Size calculation, chunked SHA-256 / MD5 checksums, recursive POSIX chmod, cloud metadata, and Presigned / SAS URLs. The built-in editor upgrades to native NSTextView with syntax highlighting for 16 languages, line-number gutter, Go to Line (⌘L), Find & Replace (⌘F), word wrap, and multi-encoding support, while Files preferences configure per-extension external editors with auto-upload on save.
     - kicker: { zh: 安全与自动化, en: Security & Automation }
-      title: { zh: "密钥管理、自动化 URL 路由与安全应用内更新", en: "SSH keys, automation URLs, and verified in-app updates" }
+      title: { zh: "SSH 密钥管理、自动化 URL 路由与安全应用内更新", en: "SSH keys, automation URLs, and verified in-app updates" }
       body:
-        zh: SFTP 验证主机密钥、FTPS/HTTPS 校验证书并支持随检证书信任链与 SHA-256 指纹；支持 SSH Agent、`~/.ssh/config` 导入、Ed25519 / RSA-4096 密钥生成、DockSend 程序坞拖放上传、Finder Droplets 微应用、系统默认 ftp/sftp 客户端注册、受限安全的 `aethertransfer://sync|browse|search|download` 自动化 URL、`.aethersync` 零知识加密同步，以及预检可写性并独立进程原子替换的安全应用内更新。
-        en: SFTP verifies host keys and FTPS/HTTPS validate TLS certificates with on-demand Certificate Details inspection; includes SSH Agent, `~/.ssh/config` import, Ed25519 / RSA-4096 key generation, DockSend Dock-drop uploads, Finder Droplet apps, default ftp/sftp handler registration, credential-sanitized `aethertransfer://sync|browse|search|download` automation URLs, `.aethersync` encrypted vaults, and preflighted detached atomic in-app updates.
+        zh: SFTP 验证主机密钥、FTPS/HTTPS 校验证书并支持随检证书信任链与 SHA-256 指纹；支持 SSH Agent、`~/.ssh/config` 导入、Ed25519 / RSA-4096 密钥生成、0o600 私钥导入、SHA-256 指纹查看、复制公私钥与删除；支持 DockSend 程序坞拖放上传、Finder Droplets 微应用、系统默认 ftp/sftp 客户端注册、受限安全的 `aethertransfer://sync|browse|search|download` 自动化 URL、`.aethersync` 零知识加密同步，以及预检可写性并独立进程原子替换的安全应用内更新。
+        en: SFTP verifies host keys and FTPS/HTTPS validate TLS certificates with on-demand Certificate Details inspection; includes SSH Agent, `~/.ssh/config` import, Ed25519 / RSA-4096 key generation, 0o600 private key import, SHA-256 fingerprint display, copy public/private key, and key deletion; plus DockSend Dock-drop uploads, Finder Droplet apps, default ftp/sftp handler registration, credential-sanitized `aethertransfer://sync|browse|search|download` automation URLs, `.aethersync` encrypted vaults, and preflighted detached atomic in-app updates.
 faq:
   eyebrow: FAQ
   title: { zh: 常见问题, en: Questions }

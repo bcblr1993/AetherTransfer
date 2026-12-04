@@ -127,3 +127,13 @@
 - 门禁与验证（2026-12-03，`feat/v0.7.1-user-fixes`）：
   - `./scripts/test_core.sh`：XCTest 104 项执行（82 项通过、22 项隔离协议夹具跳过、0 失败，含 `AutoUpdaterTests` 13 项通过）；Swift Testing 7 个 Suite 114 项全部通过（0 失败）。
   - `./scripts/test_protocols.sh`：23 项真实本地回环集成测试全部通过（0 失败，`FTPSIntegrationTests` 1/1 + `ProtocolIntegrationTests` 22/22）。
+
+2026-12-04：完成 v0.8.0 Transmit 5 严格对齐开发与门禁验证：
+- 高级文件规则与内联规则测试器：`FileRulesEngine` 新增 `RuleField.kind`（`RuleFileKind` 10 类文件分类）、`RuleSizeUnit`（`Bytes`/`KB`/`MB`/`GB`）以及相对时间谓词 `withinLast` / `notWithinLast`（天/周/月单位）；`RulesSettingsView` 新增 `inlineRuleTesterBar` 实时规则测试栏。
+- 目录同步筛选、安全守卫与进度汇总：`SyncSheet` 接入 `SyncPreviewFilter` 预览分类筛选胶囊（全部/上传/下载/删除/冲突/跳过）、`SyncSafetyAdvisor` 执行前高风险目标与大批量变更安全确认弹窗，以及实时同步进度与 `SyncPlan.summaryLine` 完成汇总。
+- SSH 密钥管理器完整生命周期：`SSHKeyManager.importKeyFile` 强制 `0o600` 权限（`O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW`）并拒绝符号链接、`>64 KiB` 文件与畸形私钥；`SSHKeyManagerSheet` 支持 SHA-256 指纹展示、复制公钥、二次确认弹窗后复制私钥（永不写入日志）与删除密钥。
+- 服务器文件夹、清除历史、安全导出与多选复制：新增 `ServerFolderManager` 自定义文件夹创建/重命名/删除、启动台清除连接历史、纯 JSON（不含密码）与加密 `.aethersync` 二选一导出弹窗，以及 `QuickConnectPreferences` 记忆上次快速连接协议；文件浏览器与编辑菜单新增多选复制路径（`⇧⌘C`）与剥离 URL userinfo 的复制 URL（`⌃⌘C`）（`FileSelectionCopyFormatter`）。
+- 门禁与验证（2026-12-04，`feat/v0.8-transmit-strict-parity` `7121106`）：
+  - `./scripts/test_core.sh`：XCTest 104 项执行（82 项通过、22 项隔离协议夹具跳过、0 失败）；Swift Testing 10 个 Suite 138 项全部通过（0 失败）。
+  - `./scripts/test_protocols.sh`：23 项真实本地回环集成测试全部通过（0 失败，`FTPSIntegrationTests` 1/1 + `ProtocolIntegrationTests` 22/22）。
+  - `swift build -c release -Xswiftc -warnings-as-errors`：0 错误、0 警告；临时打包 `/tmp/AetherTransferVerify` 实机检查 `1280×820` 窗口正常、统一日志零故障告警、AppleScript 正常退出且无残留进程。
