@@ -115,14 +115,28 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     @Published var isFetchingPreview: Bool = false
 
     // Directory Synchronization
+    struct SyncExecutionProgress: Equatable, Sendable {
+        var totalItems: Int
+        var completedItems: Int
+        var transferredCount: Int
+        var deletedCount: Int
+        var skippedCount: Int
+        var failedCount: Int
+        var currentItemPath: String
+        var isFinished: Bool
+        var summaryText: String
+    }
+
     @Published var syncPlan: SyncPlan?
     @Published var showSyncSheet: Bool = false
     @Published var isAnalyzingSync: Bool = false
+    @Published var syncExecutionProgress: SyncExecutionProgress?
     @Published var syncDirection: SyncDirection = .localToRemote
     @Published var syncRule: SyncComparisonRule = .sizeAndDate
     @Published var syncDeleteOrphans: Bool = false
     @Published var syncIgnorePatternsText: String = SyncIgnoreFilter.defaultPatternString
     @Published var syncOptions: SyncOptions = SyncOptions()
+    @Published var customServerFolders: [String] = []
 
     // Transmit Parity: SSH Key Manager, Encrypted Sync, Clipboard & External Editor
     @Published var showSSHKeyManager: Bool = false
@@ -384,6 +398,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         self.autoCheckForUpdates = autoCheckDefault
 
         do { profiles = try store.load() } catch { self.error = error.localizedDescription }
+        self.customServerFolders = ServerFolderManager.loadFolders()
         try? FileManager.default.removeItem(at: Self.dragExportRoot)
 
         queue.onQueueUpdated = { [weak self] in
@@ -500,6 +515,63 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             try? await historyStore.clear()
             self?.connectionHistory = []
         }
+    }
+
+    func removeConnectionHistoryEntry(id: UUID) {
+        let historyStore = connectionHistoryStore
+        Task { @MainActor [weak self] in
+            try? await historyStore.remove(id: id)
+            let updated = await historyStore.load()
+            self?.connectionHistory = updated
+        }
+    }
+
+    // MARK: - Server Bookmark Folders
+
+    @discardableResult
+    func createServerFolder(_ rawName: String) -> String? {
+        var updated = customServerFolders
+        guard let created = ServerFolderManager.addFolder(rawName, folders: &updated) else {
+            return nil
+        }
+        customServerFolders = updated
+        ServerFolderManager.saveFolders(updated)
+        return created
+    }
+
+    @discardableResult
+    func renameServerFolder(from oldName: String, to newName: String) -> Bool {
+        var updatedFolders = customServerFolders
+        var updatedProfiles = profiles
+        let changed = ServerFolderManager.renameFolder(
+            from: oldName,
+            to: newName,
+            folders: &updatedFolders,
+            profiles: &updatedProfiles
+        )
+        guard changed else { return false }
+        customServerFolders = updatedFolders
+        ServerFolderManager.saveFolders(updatedFolders)
+        profiles = updatedProfiles
+        persist()
+        return true
+    }
+
+    @discardableResult
+    func deleteServerFolder(_ name: String) -> Bool {
+        var updatedFolders = customServerFolders
+        var updatedProfiles = profiles
+        let changed = ServerFolderManager.deleteFolder(
+            name,
+            folders: &updatedFolders,
+            profiles: &updatedProfiles
+        )
+        guard changed else { return false }
+        customServerFolders = updatedFolders
+        ServerFolderManager.saveFolders(updatedFolders)
+        profiles = updatedProfiles
+        persist()
+        return true
     }
 
     private func recordConnectionHistory(for profile: ServerProfile, remotePath: String) {
@@ -1932,25 +2004,79 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         }
     }
 
+    var canCopySelectedPathsOrURLs: Bool {
+        !resolvedSelectionEntries(for: focusedPaneRole).isEmpty
+    }
+
+    func copySelectedPaths() {
+        let role = focusedPaneRole
+        let entries = resolvedSelectionEntries(for: role)
+        copyPaths(for: entries)
+    }
+
+    func copySelectedURLs() {
+        let role = focusedPaneRole
+        let entries = resolvedSelectionEntries(for: role)
+        copyURLs(for: entries, role: role)
+    }
+
+    func copyPaths(for entries: [FileEntry]) {
+        guard !entries.isEmpty else { return }
+        let formatted = FileSelectionCopyFormatter.copyPaths(for: entries)
+        guard !formatted.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(formatted, forType: .string)
+        if entries.count == 1 {
+            flashNotice(L10n.tr("已复制路径：\(formatted.prefix(48))", "Copied path to clipboard"))
+        } else {
+            flashNotice(L10n.tr("已复制 \(entries.count) 个项目路径", "Copied \(entries.count) path(s) to clipboard"))
+        }
+    }
+
+    func copyURLs(for entries: [FileEntry], role: BrowserPaneRole) {
+        guard !entries.isEmpty else { return }
+        let targetProfile: ServerProfile? = {
+            switch role {
+            case .leftLocal, .secondLocal:
+                return nil
+            case .primaryRemote:
+                return connectedProfile
+            case .secondRemote:
+                return layout.secondRemoteProfile
+            }
+        }()
+        let formatted = FileSelectionCopyFormatter.copyURLs(
+            for: entries,
+            remote: role.isRemote,
+            profile: targetProfile
+        )
+        guard !formatted.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(formatted, forType: .string)
+        if entries.count == 1 {
+            flashNotice(L10n.tr("已复制 URL：\(formatted.prefix(48))", "Copied URL to clipboard"))
+        } else {
+            flashNotice(L10n.tr("已复制 \(entries.count) 个项目 URL", "Copied \(entries.count) URL(s) to clipboard"))
+        }
+    }
+
     func copyPathOrURL(_ entry: FileEntry, remote: Bool, asURL: Bool, presignedS3: Bool = false) {
-        let stringToCopy: String
-        if !remote {
-            stringToCopy = asURL ? URL(fileURLWithPath: entry.path).absoluteString : entry.path
-        } else if presignedS3, let client {
+        if presignedS3, remote, let client {
             do {
-                stringToCopy = try client.presignedDownloadURL(for: entry.path, expiresIn: 3600).absoluteString
+                let stringToCopy = try client.presignedDownloadURL(for: entry.path, expiresIn: 3600).absoluteString
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(stringToCopy, forType: .string)
+                flashNotice(L10n.tr("已复制到剪贴板：\(stringToCopy.prefix(48))", "Copied to clipboard"))
             } catch {
                 self.error = error.localizedDescription
-                return
             }
-        } else if asURL, let profile = connectedProfile {
-            stringToCopy = FileClipboard.remoteURLString(for: entry, profile: profile)
-        } else {
-            stringToCopy = entry.path
+            return
         }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(stringToCopy, forType: .string)
-        flashNotice(L10n.tr("已复制到剪贴板：\(stringToCopy.prefix(48))", "Copied to clipboard"))
+        if asURL {
+            copyURLs(for: [entry], role: remote ? .primaryRemote : .leftLocal)
+        } else {
+            copyPaths(for: [entry])
+        }
     }
 
     func duplicateItem(_ entry: FileEntry, remote: Bool) {
@@ -2144,6 +2270,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     func startSyncAnalysis() {
         guard let client else { return }
         isAnalyzingSync = true
+        syncExecutionProgress = nil
 
         let currentLocal = localPath
         let currentRemote = remotePath
@@ -2219,8 +2346,37 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     func executeSyncPlan() {
         guard let plan = syncPlan, let client else { return }
         guard !plan.simulateOnly && !syncOptions.simulateOnly else { return }
-        showSyncSheet = false
-        self.syncPlan = nil
+
+        let activeItems = plan.activeItems
+        let initialSkipped = plan.items.filter { !$0.isEnabled || $0.actionType == .skipIdentical }.count
+        let initialSummary = plan.summaryLine(transferred: 0, deleted: 0, skipped: initialSkipped)
+
+        guard !activeItems.isEmpty else {
+            syncExecutionProgress = SyncExecutionProgress(
+                totalItems: 0,
+                completedItems: 0,
+                transferredCount: 0,
+                deletedCount: 0,
+                skippedCount: initialSkipped,
+                failedCount: 0,
+                currentItemPath: "",
+                isFinished: true,
+                summaryText: initialSummary
+            )
+            return
+        }
+
+        syncExecutionProgress = SyncExecutionProgress(
+            totalItems: activeItems.count,
+            completedItems: 0,
+            transferredCount: 0,
+            deletedCount: 0,
+            skippedCount: initialSkipped,
+            failedCount: 0,
+            currentItemPath: activeItems.first?.relativePath ?? "",
+            isFinished: false,
+            summaryText: initialSummary
+        )
 
         rulesAndTranscriptStore.appendTranscript(
             for: client.profile,
@@ -2230,32 +2386,90 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
 
         Task { [weak self] in
             guard let self else { return }
-            for item in plan.activeItems {
+
+            // Ensure directories exist first before file transfers
+            for item in activeItems where item.isDirectory && (item.actionType == .upload || item.actionType == .download) {
+                if item.actionType == .upload, let remotePath = item.remotePath {
+                    do {
+                        try await client.mkdirRecursive(remotePath)
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, transferredDelta: 1)
+                    } catch {
+                        self.error = error.localizedDescription
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
+                    }
+                } else if item.actionType == .download, let localURL = item.localURL {
+                    do {
+                        try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, transferredDelta: 1)
+                    } catch {
+                        self.error = error.localizedDescription
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
+                    }
+                } else {
+                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                }
+            }
+
+            for item in activeItems {
+                if item.isDirectory && (item.actionType == .upload || item.actionType == .download) {
+                    continue
+                }
+
                 switch item.actionType {
                 case .upload:
-                    guard let localURL = item.localURL, let remotePath = item.remotePath else { continue }
-                    if item.isDirectory {
-                        try? await client.mkdirRecursive(remotePath)
-                    } else {
-                        let parent = RemotePath.parent(remotePath)
-                        try? await client.mkdirRecursive(parent)
-                        queue.enqueue(name: "\(L10n.tr("同步上传", "Sync Upload")): \(item.relativePath)", direction: .upload) { [weak self] progress in
+                    guard let localURL = item.localURL, let remotePath = item.remotePath else {
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                        continue
+                    }
+                    let parent = RemotePath.parent(remotePath)
+                    try? await client.mkdirRecursive(parent)
+                    queue.enqueue(
+                        name: "\(L10n.tr("同步上传", "Sync Upload")): \(item.relativePath)",
+                        direction: .upload,
+                        operation: { [weak self] progress in
                             let activeClient = await MainActor.run { self?.client ?? client }
                             try await activeClient.upload(localURL, to: remotePath, overwrite: true, progress: progress)
+                        },
+                        onFinish: { [weak self] state, _ in
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                if state == .completed {
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, transferredDelta: 1)
+                                } else if state == .cancelled {
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                                } else {
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
+                                }
+                            }
                         }
-                    }
+                    )
 
                 case .download:
-                    guard let localURL = item.localURL, let remotePath = item.remotePath else { continue }
-                    if item.isDirectory {
-                        try? FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
-                    } else {
-                        try? FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                        queue.enqueue(name: "\(L10n.tr("同步下载", "Sync Download")): \(item.relativePath)", direction: .download) { [weak self] progress in
+                    guard let localURL = item.localURL, let remotePath = item.remotePath else {
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                        continue
+                    }
+                    try? FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    queue.enqueue(
+                        name: "\(L10n.tr("同步下载", "Sync Download")): \(item.relativePath)",
+                        direction: .download,
+                        operation: { [weak self] progress in
                             let activeClient = await MainActor.run { self?.client ?? client }
                             try await activeClient.download(remotePath, to: localURL, overwrite: true, progress: progress)
+                        },
+                        onFinish: { [weak self] state, _ in
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                if state == .completed {
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, transferredDelta: 1)
+                                } else if state == .cancelled {
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                                } else {
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
+                                }
+                            }
                         }
-                    }
+                    )
 
                 case .deleteRemote:
                     if plan.deleteOrphans, let remotePath = item.remotePath {
@@ -2266,9 +2480,13 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                                 category: .sync,
                                 message: "Sync deleted remote: \(remotePath)"
                             )
+                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, deletedDelta: 1)
                         } catch {
                             self.error = error.localizedDescription
+                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
                         }
+                    } else {
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
                     }
 
                 case .deleteLocal:
@@ -2280,24 +2498,55 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                                 category: .sync,
                                 message: "Sync deleted local: \(item.relativePath)"
                             )
+                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, deletedDelta: 1)
                         } catch {
                             self.error = error.localizedDescription
+                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
                         }
+                    } else {
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
                     }
 
                 case .skipIdentical:
-                    break
+                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
                 }
             }
+        }
+    }
 
+    private func recordSyncExecutionStep(
+        plan: SyncPlan,
+        profile: ServerProfile,
+        path: String,
+        transferredDelta: Int = 0,
+        deletedDelta: Int = 0,
+        skippedDelta: Int = 0,
+        failedDelta: Int = 0
+    ) {
+        guard var progress = syncExecutionProgress else { return }
+        progress.completedItems += 1
+        progress.transferredCount += transferredDelta
+        progress.deletedCount += deletedDelta
+        progress.skippedCount += skippedDelta
+        progress.failedCount += failedDelta
+        progress.currentItemPath = path
+        progress.summaryText = plan.summaryLine(
+            transferred: progress.transferredCount,
+            deleted: progress.deletedCount,
+            skipped: progress.skippedCount
+        )
+        if progress.completedItems >= progress.totalItems {
+            progress.isFinished = true
             rulesAndTranscriptStore.appendTranscript(
-                for: client.profile,
+                for: profile,
                 category: .sync,
-                message: "Sync execution dispatched (\(plan.activeItems.count) active item(s))"
+                message: "Sync completed: \(progress.summaryText)"
             )
+            flashNotice(progress.summaryText)
             refreshLocal()
             refreshRemote()
         }
+        syncExecutionProgress = progress
     }
 
     // MARK: - Drag and Drop Helpers

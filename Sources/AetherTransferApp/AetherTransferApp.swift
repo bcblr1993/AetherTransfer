@@ -257,6 +257,20 @@ final class AetherAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
+            CommandGroup(after: .pasteboard) {
+                Button(L10n.tr("复制路径", "Copy Path")) {
+                    activeWorkspace.copySelectedPaths()
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .disabled(!activeWorkspace.canCopySelectedPathsOrURLs)
+
+                Button(L10n.tr("复制 URL", "Copy URL")) {
+                    activeWorkspace.copySelectedURLs()
+                }
+                .keyboardShortcut("c", modifiers: [.command, .control])
+                .disabled(!activeWorkspace.canCopySelectedPathsOrURLs)
+            }
+
             CommandGroup(after: .sidebar) {
                 Button {
                     activeWorkspace.setFocusedPaneDisplayMode(.list)

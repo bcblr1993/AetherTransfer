@@ -43,8 +43,8 @@ struct OutlineFileActionCallbacks {
     var onDuplicate: ((FileEntry) -> Void)?
     var onRevealInFinder: (([FileEntry]) -> Void)?
     var onOpenWithDefaultApp: (([FileEntry]) -> Void)?
-    var onCopyPath: ((FileEntry) -> Void)?
-    var onCopyURL: ((FileEntry) -> Void)?
+    var onCopyPath: (([FileEntry]) -> Void)?
+    var onCopyURL: (([FileEntry]) -> Void)?
     var canCopyWebURL: ((FileEntry) -> Bool)?
     var onCopyWebURL: ((FileEntry) -> Void)?
     var onGetInfo: ((FileEntry) -> Void)?
@@ -85,8 +85,8 @@ struct OutlineFileActionCallbacks {
         onDuplicate: ((FileEntry) -> Void)? = nil,
         onRevealInFinder: (([FileEntry]) -> Void)? = nil,
         onOpenWithDefaultApp: (([FileEntry]) -> Void)? = nil,
-        onCopyPath: ((FileEntry) -> Void)? = nil,
-        onCopyURL: ((FileEntry) -> Void)? = nil,
+        onCopyPath: (([FileEntry]) -> Void)? = nil,
+        onCopyURL: (([FileEntry]) -> Void)? = nil,
         canCopyWebURL: ((FileEntry) -> Bool)? = nil,
         onCopyWebURL: ((FileEntry) -> Void)? = nil,
         onGetInfo: ((FileEntry) -> Void)? = nil,
@@ -1299,12 +1299,12 @@ extension OutlineFileTableView {
                 }
                 if let onCopyPath = callbacks.onCopyPath {
                     menu.addItem(OutlineClosureMenuItem(title: L10n.tr("复制路径", "Copy Path")) {
-                        onCopyPath(entry)
+                        onCopyPath([entry])
                     })
                 }
                 if callbacks.canCopyURL, let onCopyURL = callbacks.onCopyURL {
-                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("复制服务器 URL", "Copy Server URL")) {
-                        onCopyURL(entry)
+                    menu.addItem(OutlineClosureMenuItem(title: L10n.tr("复制 URL", "Copy URL")) {
+                        onCopyURL([entry])
                     })
                 }
                 if callbacks.canCopyWebURL?(entry) == true, let onCopyWebURL = callbacks.onCopyWebURL {
@@ -1369,6 +1369,20 @@ extension OutlineFileTableView {
                     menu.addItem(OutlineClosureMenuItem(title: L10n.tr("共享…", "Share…")) { [weak outlineView] in
                         onShare(targets, outlineView, anchorRect)
                     })
+                }
+
+                if callbacks.onCopyPath != nil || (callbacks.canCopyURL && callbacks.onCopyURL != nil) {
+                    menu.addItem(.separator())
+                    if let onCopyPath = callbacks.onCopyPath {
+                        menu.addItem(OutlineClosureMenuItem(title: L10n.tr("复制路径 (\(targets.count) 项)", "Copy Paths (\(targets.count))")) {
+                            onCopyPath(targets)
+                        })
+                    }
+                    if callbacks.canCopyURL, let onCopyURL = callbacks.onCopyURL {
+                        menu.addItem(OutlineClosureMenuItem(title: L10n.tr("复制 URL (\(targets.count) 项)", "Copy URLs (\(targets.count))")) {
+                            onCopyURL(targets)
+                        })
+                    }
                 }
 
                 if let onDelete = callbacks.onDelete {
