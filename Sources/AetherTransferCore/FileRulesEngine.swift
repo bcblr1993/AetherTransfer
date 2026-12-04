@@ -6,6 +6,7 @@ public enum RuleField: String, Codable, Hashable, CaseIterable, Identifiable, Se
     case name
     case fileExtension
     case path
+    case kind
     case sizeBytes
     case modifiedDate
 
@@ -16,6 +17,7 @@ public enum RuleField: String, Codable, Hashable, CaseIterable, Identifiable, Se
         case .name: return L10n.tr("文件名", "Name")
         case .fileExtension: return L10n.tr("扩展名", "Extension")
         case .path: return L10n.tr("路径", "Path")
+        case .kind: return L10n.tr("种类", "Kind")
         case .sizeBytes: return L10n.tr("大小 (字节)", "Size (Bytes)")
         case .modifiedDate: return L10n.tr("修改日期", "Date Modified")
         }
@@ -31,6 +33,8 @@ public enum RuleOperator: String, Codable, Hashable, CaseIterable, Identifiable,
     case matchesGlob
     case greaterThan
     case lessThan
+    case withinLast
+    case notWithinLast
 
     public var id: String { rawValue }
 
@@ -44,6 +48,195 @@ public enum RuleOperator: String, Codable, Hashable, CaseIterable, Identifiable,
         case .matchesGlob: return L10n.tr("匹配通配符 (Glob)", "matches glob")
         case .greaterThan: return L10n.tr("大于 / 晚于", "greater than")
         case .lessThan: return L10n.tr("小于 / 早于", "less than")
+        case .withinLast: return L10n.tr("在最近", "is in the last")
+        case .notWithinLast: return L10n.tr("不在最近", "is not in the last")
+        }
+    }
+}
+
+/// Unit multiplier for file size rule predicates.
+public enum RuleSizeUnit: String, Codable, Hashable, CaseIterable, Identifiable, Sendable {
+    case bytes
+    case kb
+    case mb
+    case gb
+
+    public var id: String { rawValue }
+
+    public var multiplier: Int64 {
+        switch self {
+        case .bytes: return 1
+        case .kb: return 1024
+        case .mb: return 1024 * 1024
+        case .gb: return 1024 * 1024 * 1024
+        }
+    }
+
+    public var localizedTitle: String {
+        switch self {
+        case .bytes: return L10n.tr("字节", "Bytes")
+        case .kb: return "KB"
+        case .mb: return "MB"
+        case .gb: return "GB"
+        }
+    }
+}
+
+/// Unit interval for relative date rule predicates (`withinLast` / `notWithinLast`).
+public enum RuleDateUnit: String, Codable, Hashable, CaseIterable, Identifiable, Sendable {
+    case days
+    case weeks
+    case months
+
+    public var id: String { rawValue }
+
+    public var secondsPerUnit: TimeInterval {
+        switch self {
+        case .days: return 86_400
+        case .weeks: return 7 * 86_400
+        case .months: return 30 * 86_400
+        }
+    }
+
+    public var localizedTitle: String {
+        switch self {
+        case .days: return L10n.tr("天", "Days")
+        case .weeks: return L10n.tr("周", "Weeks")
+        case .months: return L10n.tr("个月", "Months")
+        }
+    }
+}
+
+/// Canonical file kind classification for `RuleField.kind` predicates.
+public enum RuleFileKind: String, Codable, Hashable, CaseIterable, Identifiable, Sendable {
+    case folder
+    case image
+    case archive
+    case code
+    case text
+    case audio
+    case video
+    case pdf
+    case document
+    case other
+
+    public var id: String { rawValue }
+
+    public var englishLabel: String {
+        switch self {
+        case .folder: return "Folder"
+        case .image: return "Image"
+        case .archive: return "Archive"
+        case .code: return "Source Code"
+        case .text: return "Plain Text"
+        case .audio: return "Audio"
+        case .video: return "Video"
+        case .pdf: return "PDF Document"
+        case .document: return "Document"
+        case .other: return "Other"
+        }
+    }
+
+    public var chineseLabel: String {
+        switch self {
+        case .folder: return "文件夹"
+        case .image: return "图像"
+        case .archive: return "压缩文件"
+        case .code: return "源代码"
+        case .text: return "纯文本文件"
+        case .audio: return "音频"
+        case .video: return "视频"
+        case .pdf: return "PDF 文稿"
+        case .document: return "文稿"
+        case .other: return "其他"
+        }
+    }
+
+    public var localizedTitle: String {
+        L10n.tr(chineseLabel, englishLabel)
+    }
+
+    var aliases: [String] {
+        switch self {
+        case .folder:
+            return ["folder", "folders", "directory", "directories", "dir", "Folder", "文件夹", "目录"]
+        case .image:
+            return ["image", "images", "img", "picture", "photo", "Image", "图像", "图片"]
+        case .archive:
+            return ["archive", "archives", "compressed", "Archive", "压缩文件", "压缩包", "归档"]
+        case .code:
+            return ["code", "source", "source code", "Source Code", "源代码", "代码", "源码"]
+        case .text:
+            return ["text", "plain text", "plaintext", "Plain Text", "纯文本文件", "纯文本", "文本"]
+        case .audio:
+            return ["audio", "sound", "music", "Audio", "音频", "音乐"]
+        case .video:
+            return ["video", "movie", "Video", "视频", "影片"]
+        case .pdf:
+            return ["pdf", "pdf document", "PDF Document", "PDF 文稿", "PDF 文档"]
+        case .document:
+            return ["document", "documents", "doc", "docs", "Document", "文稿", "文档"]
+        case .other:
+            return ["other", "others", "file", "unknown", "Other", "其他", "文件"]
+        }
+    }
+
+    private var matchCandidates: [String] {
+        [rawValue, englishLabel, chineseLabel]
+    }
+
+    public static func classify(name: String, isDirectory: Bool) -> RuleFileKind {
+        if isDirectory { return .folder }
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else {
+            return .other
+        }
+        let ext = String(name[name.index(after: dot)...]).lowercased()
+        switch ext {
+        case "pdf":
+            return .pdf
+        case "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "svg",
+             "bmp", "tif", "tiff", "ico", "raw", "cr2", "nef", "arw", "dng", "avif", "psd":
+            return .image
+        case "zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz",
+             "7z", "rar", "dmg", "iso", "pkg", "zst", "lz4":
+            return .archive
+        case "swift", "c", "h", "cpp", "cc", "cxx", "hpp", "m", "mm",
+             "py", "sh", "bash", "zsh", "js", "mjs", "cjs", "ts", "tsx", "jsx",
+             "json", "xml", "html", "htm", "css", "scss", "sass", "less",
+             "rb", "php", "go", "rs", "java", "kt", "kts", "scala",
+             "sql", "yaml", "yml", "toml", "ini", "conf", "cfg", "vue", "svelte", "pl", "lua", "r":
+            return .code
+        case "txt", "text", "md", "markdown", "log", "rst", "nfo":
+            return .text
+        case "mp3", "m4a", "flac", "wav", "aac", "ogg", "opus", "aiff", "aif", "wma", "mid", "midi":
+            return .audio
+        case "mp4", "mov", "avi", "mkv", "webm", "m4v", "wmv", "flv", "mpeg", "mpg", "3gp":
+            return .video
+        case "doc", "docx", "odt", "pages", "rtf",
+             "xls", "xlsx", "ods", "numbers", "csv",
+             "ppt", "pptx", "odp", "key", "epub":
+            return .document
+        default:
+            return .other
+        }
+    }
+
+    func matches(pattern: String, op: RuleOperator, caseSensitive: Bool) -> Bool {
+        switch op {
+        case .is:
+            return aliases.contains {
+                RulePredicate.compareString(candidate: $0, pattern: pattern, op: .is, caseSensitive: caseSensitive)
+            }
+        case .isNot:
+            return !aliases.contains {
+                RulePredicate.compareString(candidate: $0, pattern: pattern, op: .is, caseSensitive: caseSensitive)
+            }
+        case .contains, .beginsWith, .endsWith, .matchesGlob:
+            return matchCandidates.contains {
+                RulePredicate.compareString(candidate: $0, pattern: pattern, op: op, caseSensitive: caseSensitive)
+            }
+        case .greaterThan, .lessThan, .withinLast, .notWithinLast:
+            return false
         }
     }
 }
@@ -101,23 +294,29 @@ public struct RulePredicate: Identifiable, Codable, Hashable, Sendable {
     public var op: RuleOperator
     public var value: String
     public var caseSensitive: Bool
+    public var sizeUnit: RuleSizeUnit
+    public var dateUnit: RuleDateUnit
 
     public init(
         id: UUID = UUID(),
         field: RuleField,
         op: RuleOperator,
         value: String,
-        caseSensitive: Bool = false
+        caseSensitive: Bool = false,
+        sizeUnit: RuleSizeUnit = .bytes,
+        dateUnit: RuleDateUnit = .days
     ) {
         self.id = id
         self.field = field
         self.op = op
         self.value = value
         self.caseSensitive = caseSensitive
+        self.sizeUnit = sizeUnit
+        self.dateUnit = dateUnit
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, field, op, value, caseSensitive
+        case id, field, op, value, caseSensitive, sizeUnit, dateUnit
         case legacyOperator = "operator"
     }
 
@@ -132,6 +331,8 @@ public struct RulePredicate: Identifiable, Codable, Hashable, Sendable {
         }
         value = try container.decode(String.self, forKey: .value)
         caseSensitive = try container.decodeIfPresent(Bool.self, forKey: .caseSensitive) ?? false
+        sizeUnit = try container.decodeIfPresent(RuleSizeUnit.self, forKey: .sizeUnit) ?? .bytes
+        dateUnit = try container.decodeIfPresent(RuleDateUnit.self, forKey: .dateUnit) ?? .days
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -141,6 +342,8 @@ public struct RulePredicate: Identifiable, Codable, Hashable, Sendable {
         try container.encode(op, forKey: .op)
         try container.encode(value, forKey: .value)
         try container.encode(caseSensitive, forKey: .caseSensitive)
+        try container.encode(sizeUnit, forKey: .sizeUnit)
+        try container.encode(dateUnit, forKey: .dateUnit)
     }
 
     public func matches(
@@ -172,8 +375,14 @@ public struct RulePredicate: Identifiable, Codable, Hashable, Sendable {
             }()
             return Self.compareString(candidate: normalizedCandidate, pattern: value, op: op, caseSensitive: caseSensitive)
 
+        case .kind:
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return false }
+            let kind = RuleFileKind.classify(name: name, isDirectory: isDirectory)
+            return kind.matches(pattern: trimmed, op: op, caseSensitive: caseSensitive)
+
         case .sizeBytes:
-            guard !isDirectory, let threshold = Self.parseByteSize(value) else { return false }
+            guard !isDirectory, let threshold = Self.parseByteSize(value, defaultUnit: sizeUnit) else { return false }
             switch op {
             case .is: return size == threshold
             case .isNot: return size != threshold
@@ -181,27 +390,42 @@ public struct RulePredicate: Identifiable, Codable, Hashable, Sendable {
             case .lessThan: return size < threshold
             case .contains, .beginsWith, .endsWith, .matchesGlob:
                 return Self.compareString(candidate: String(size), pattern: value, op: op, caseSensitive: false)
+            case .withinLast, .notWithinLast:
+                return false
             }
 
         case .modifiedDate:
-            guard let modified, let parsed = Self.parseTargetDate(value, referenceDate: referenceDate) else {
-                return false
-            }
+            guard let modified else { return false }
             switch op {
-            case .greaterThan:
-                return modified > parsed.date
-            case .lessThan:
-                return modified < parsed.date
-            case .is:
-                if parsed.hasTimeComponent {
-                    return abs(modified.timeIntervalSince(parsed.date)) < 1.0
+            case .withinLast, .notWithinLast:
+                guard let interval = Self.parseRelativeInterval(value, defaultUnit: dateUnit) else {
+                    return false
                 }
-                return Calendar.current.isDate(modified, inSameDayAs: parsed.date)
-            case .isNot:
-                if parsed.hasTimeComponent {
-                    return abs(modified.timeIntervalSince(parsed.date)) >= 1.0
+                let cutoff = referenceDate.addingTimeInterval(-interval)
+                let isWithin = modified >= cutoff && modified <= referenceDate
+                return op == .withinLast ? isWithin : !isWithin
+            case .greaterThan, .lessThan, .is, .isNot:
+                guard let parsed = Self.parseTargetDate(value, referenceDate: referenceDate) else {
+                    return false
                 }
-                return !Calendar.current.isDate(modified, inSameDayAs: parsed.date)
+                switch op {
+                case .greaterThan:
+                    return modified > parsed.date
+                case .lessThan:
+                    return modified < parsed.date
+                case .is:
+                    if parsed.hasTimeComponent {
+                        return abs(modified.timeIntervalSince(parsed.date)) < 1.0
+                    }
+                    return Calendar.current.isDate(modified, inSameDayAs: parsed.date)
+                case .isNot:
+                    if parsed.hasTimeComponent {
+                        return abs(modified.timeIntervalSince(parsed.date)) >= 1.0
+                    }
+                    return !Calendar.current.isDate(modified, inSameDayAs: parsed.date)
+                default:
+                    return false
+                }
             case .contains, .beginsWith, .endsWith, .matchesGlob:
                 return false
             }
@@ -217,7 +441,7 @@ public struct RulePredicate: Identifiable, Codable, Hashable, Sendable {
         return String(name[name.index(after: dot)...])
     }
 
-    private static func compareString(candidate: String, pattern: String, op: RuleOperator, caseSensitive: Bool) -> Bool {
+    fileprivate static func compareString(candidate: String, pattern: String, op: RuleOperator, caseSensitive: Bool) -> Bool {
         let lhs = caseSensitive ? candidate : candidate.lowercased()
         let rhs = caseSensitive ? pattern : pattern.lowercased()
         switch op {
@@ -241,14 +465,22 @@ public struct RulePredicate: Identifiable, Codable, Hashable, Sendable {
             return lhs.localizedStandardCompare(rhs) == .orderedDescending
         case .lessThan:
             return lhs.localizedStandardCompare(rhs) == .orderedAscending
+        case .withinLast, .notWithinLast:
+            return false
         }
     }
 
-    public static func parseByteSize(_ raw: String) -> Int64? {
+    public static func parseByteSize(_ raw: String, defaultUnit: RuleSizeUnit = .bytes) -> Int64? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let exact = Int64(trimmed) {
+        if defaultUnit == .bytes, let exact = Int64(trimmed), exact >= 0 {
             return exact
+        }
+        if let num = Double(trimmed) {
+            guard num >= 0, num.isFinite else { return nil }
+            let scaled = num * Double(defaultUnit.multiplier)
+            guard scaled.isFinite, scaled < Double(Int64.max) else { return nil }
+            return Int64(scaled)
         }
         let lower = trimmed.lowercased().replacingOccurrences(of: " ", with: "")
         let suffixes: [(String, Double)] = [
@@ -269,10 +501,49 @@ public struct RulePredicate: Identifiable, Codable, Hashable, Sendable {
         for (suffix, multiplier) in suffixes where lower.hasSuffix(suffix) {
             let numStr = String(lower.dropLast(suffix.count))
             if let num = Double(numStr) {
-                return Int64(num * multiplier)
+                guard num >= 0, num.isFinite else { return nil }
+                let scaled = num * multiplier
+                guard scaled.isFinite, scaled < Double(Int64.max) else { return nil }
+                return Int64(scaled)
             }
         }
         return nil
+    }
+
+    private static func parseAgeSeconds(_ raw: String) -> TimeInterval? {
+        var ageToken = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: "ago", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if ageToken.hasPrefix("-") || ageToken.hasPrefix("+") {
+            ageToken.removeFirst()
+        }
+        ageToken = ageToken.replacingOccurrences(of: " ", with: "")
+        let unitMultipliers: [(String, TimeInterval)] = [
+            ("seconds", 1), ("second", 1), ("secs", 1), ("sec", 1), ("s", 1),
+            ("minutes", 60), ("minute", 60), ("mins", 60), ("min", 60), ("m", 60),
+            ("hours", 3600), ("hour", 3600), ("hrs", 3600), ("hr", 3600), ("h", 3600),
+            ("days", 86400), ("day", 86400), ("d", 86400),
+            ("weeks", 7 * 86400), ("week", 7 * 86400), ("wks", 7 * 86400), ("wk", 7 * 86400), ("w", 7 * 86400),
+            ("months", 30 * 86400), ("month", 30 * 86400), ("mo", 30 * 86400),
+            ("years", 365 * 86400), ("year", 365 * 86400), ("yrs", 365 * 86400), ("yr", 365 * 86400), ("y", 365 * 86400)
+        ]
+        for (unit, seconds) in unitMultipliers where ageToken.hasSuffix(unit) {
+            let numStr = String(ageToken.dropLast(unit.count))
+            if let amount = Double(numStr), amount >= 0, amount.isFinite {
+                return amount * seconds
+            }
+        }
+        return nil
+    }
+
+    private static func parseRelativeInterval(_ raw: String, defaultUnit: RuleDateUnit) -> TimeInterval? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let amount = Double(trimmed) {
+            guard amount >= 0, amount.isFinite else { return nil }
+            return amount * defaultUnit.secondsPerUnit
+        }
+        return parseAgeSeconds(trimmed)
     }
 
     private static func parseTargetDate(_ raw: String, referenceDate: Date) -> (date: Date, hasTimeComponent: Bool)? {
@@ -307,27 +578,8 @@ public struct RulePredicate: Identifiable, Codable, Hashable, Sendable {
         }
 
         // 3. Relative age string (e.g. "7d", "-7d", "24h", "30m", "60s", "2w", "7 days")
-        var ageToken = trimmed.lowercased()
-            .replacingOccurrences(of: "ago", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if ageToken.hasPrefix("-") || ageToken.hasPrefix("+") {
-            ageToken.removeFirst()
-        }
-        ageToken = ageToken.replacingOccurrences(of: " ", with: "")
-        let unitMultipliers: [(String, TimeInterval)] = [
-            ("seconds", 1), ("second", 1), ("secs", 1), ("sec", 1), ("s", 1),
-            ("minutes", 60), ("minute", 60), ("mins", 60), ("min", 60), ("m", 60),
-            ("hours", 3600), ("hour", 3600), ("hrs", 3600), ("hr", 3600), ("h", 3600),
-            ("days", 86400), ("day", 86400), ("d", 86400),
-            ("weeks", 7 * 86400), ("week", 7 * 86400), ("wks", 7 * 86400), ("wk", 7 * 86400), ("w", 7 * 86400),
-            ("months", 30 * 86400), ("month", 30 * 86400), ("mo", 30 * 86400),
-            ("years", 365 * 86400), ("year", 365 * 86400), ("yrs", 365 * 86400), ("yr", 365 * 86400), ("y", 365 * 86400)
-        ]
-        for (unit, seconds) in unitMultipliers where ageToken.hasSuffix(unit) {
-            let numStr = String(ageToken.dropLast(unit.count))
-            if let amount = Double(numStr) {
-                return (referenceDate.addingTimeInterval(-amount * seconds), true)
-            }
+        if let ageSeconds = parseAgeSeconds(trimmed) {
+            return (referenceDate.addingTimeInterval(-ageSeconds), true)
         }
 
         // 4. Epoch timestamp
@@ -389,6 +641,25 @@ public struct SkipRule: Identifiable, Codable, Hashable, Sendable {
 
     var canEvaluateAncestorDirectoriesSafely: Bool {
         matchMode != .none && predicates.allSatisfy { $0.dependsOnlyOnNameOrPath }
+    }
+
+    public static func evaluate(
+        rule: SkipRule,
+        name: String,
+        relativePath: String,
+        isDirectory: Bool = false,
+        size: Int64 = 0,
+        modified: Date? = nil,
+        now: Date = Date()
+    ) -> Bool {
+        rule.matches(
+            name: name,
+            relativePath: relativePath,
+            isDirectory: isDirectory,
+            size: size,
+            modified: modified,
+            referenceDate: now
+        )
     }
 }
 
@@ -599,6 +870,25 @@ public final class FileRulesStore: @unchecked Sendable {
             modified: modified,
             scope: scope,
             referenceDate: referenceDate
+        )
+    }
+
+    public static func evaluate(
+        rule: SkipRule,
+        name: String,
+        relativePath: String,
+        isDirectory: Bool = false,
+        size: Int64 = 0,
+        modified: Date? = nil,
+        now: Date = Date()
+    ) -> Bool {
+        rule.matches(
+            name: name,
+            relativePath: relativePath,
+            isDirectory: isDirectory,
+            size: size,
+            modified: modified,
+            referenceDate: now
         )
     }
 
