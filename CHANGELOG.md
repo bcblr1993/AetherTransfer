@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.0] - 2026-12-04
+
+- feat(rules): add `RuleField.kind` (`RuleFileKind` classification), `RuleSizeUnit` (`Bytes`/`KB`/`MB`/`GB`), relative date operators (`withinLast`/`notWithinLast` with `RuleDateUnit` days/weeks/months), and an inline Rule Tester (`inlineRuleTesterBar`) in `RulesSettingsView`.
+- feat(sync): add `SyncPreviewFilter` category pills (`All`, `Uploads`, `Downloads`, `Deletions`, `Conflicts`, `Skipped`), `SyncSafetyAdvisor` pre-flight confirmation guards (blocking/warning on `/`, `/System`, `/Library`, `/Applications`, `/Users`, home root `>= 50` items, enabled deletions, and large changes `>= 50` items or `>= 500 MiB`), and live sync progress/summary reporting (`SyncPlan.summaryLine`).
+- feat(keys): enhance `SSHKeyManager` & `SSHKeyManagerSheet` with `importKeyFile` (enforcing `0o600` via `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW`, rejecting symlinks, `>64 KiB` files, and malformed private keys), SHA-256 fingerprint display, Copy Public Key, confirmation-gated Copy Private Key (no private key logging), and key deletion.
+- feat(servers-copy): add `ServerFolderManager` custom server folder CRUD (create/rename/delete), Launchpad Clear History action, Export JSON (without passwords) vs encrypted `.aethersync` chooser, `QuickConnectPreferences` last-protocol memory, and multi-select Copy Path (`⇧⌘C`) & Copy URL (`⌃⌘C`) via `FileSelectionCopyFormatter` (stripping URL userinfo).
+- test(core,integration): add `TransmitV8RulesTests`, `TransmitV8SyncSafetyTests`, `TransmitV8KeysAndCopyTests`, and `TransmitV8IntegrationTests`.
+
 ## [0.7.1] - 2026-12-03
 
 - fix(updater): launch replacement `.app` with `--replacing-pid` and automatically terminate prior or stale peer instances in `AetherAppDelegate.applicationDidFinishLaunching` via `AutoUpdater.parseReplacingPID` and `AutoUpdater.shouldTerminatePeerInstance` so in-app updates keep exactly one running instance.

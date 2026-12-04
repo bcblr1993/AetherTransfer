@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${VERSION:-0.7.1}"
-BUILD_NUMBER="${BUILD_NUMBER:-2026120302}"
+VERSION="${VERSION:-0.8.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-2026120401}"
 FEED_URL="${FEED_URL:-https://github.com/bcblr1993/AetherTransfer/releases/latest/download/appcast.json}"
 ENTITLEMENTS="scripts/Entitlements.plist"
 
@@ -146,8 +146,8 @@ cat > "outputs/appcast.json" <<JSON
     "sha256": "${ZIP_SHA256}",
     "sizeBytes": ${ZIP_SIZE},
     "minimumSystemVersion": "26.0",
-    "releaseNotesZh": "AetherTransfer v${VERSION}（单实例更新重启、高填充 3D 航天飞机图标、FTP 上传增强、密码显隐切换与连接信息复制）：新增 --replacing-pid 与旧进程自动终止，确保应用内更新重启后仅保留单个运行实例；优化高填充无框 Option 1 3D 航天飞机图标以对齐 macOS Dock 视觉权重；增强 FTP/FTPS 上传兼容性（CURLOPT_FTP_SKIP_PASV_IP、30 秒控制响应超时、ASCII 与断点续传 INFILESIZE_LARGE 修复、EPSV 自动回退 PASV 及 .part 暂存失败时直传 STOR 回退）；在服务器书签、快速连接、第二窗格与网络代理编辑器中新增密码明文显隐切换（RevealableSecureField）；在服务器右键菜单新增「复制连接信息」与「复制连接信息（含密码）」。",
-    "releaseNotesEn": "AetherTransfer v${VERSION} (Single-Instance Update Relaunch, High-Fill Shuttle Icon, FTP Upload Resilience, Password Reveal & Copy Connection Info): adds --replacing-pid single-instance update relaunch with automatic prior-instance termination; refines the high-fill frameless Option 1 3D Shuttle icon for macOS Dock visual weight; hardens FTP/FTPS uploads (CURLOPT_FTP_SKIP_PASV_IP, 30s FTP response timeout, ASCII/resume INFILESIZE_LARGE fix, EPSV->PASV retry, and direct STOR fallback when .part staging fails); adds password reveal toggles (RevealableSecureField) across server bookmark, quick connect, second pane, and proxy editors; and adds Copy Connection Info / Copy Connection Info (with Password) to the server context menu."
+    "releaseNotesZh": "AetherTransfer v${VERSION}（Transmit 5 严格对齐版）：文件规则新增「种类 (Kind)」条件、KB/MB/GB 体积单位、相对时间谓词（在最近 / 不在最近）及内联规则测试器；目录同步新增预览分类筛选胶囊（SyncPreviewFilter）、高风险目标与大批量变更安全确认拦截（SyncSafetyAdvisor）及实时进度汇总；SSH 密钥管理器支持安全导入私钥（强制 0o600、拒绝符号链接与超大文件）、SHA-256 指纹展示、复制公钥/受确认保护的私钥与删除密钥；服务器启动台新增自定义文件夹创建/重命名/删除管理、清除连接历史、纯 JSON 无密码导出与加密 .aethersync 二选一弹窗，以及快速连接最后使用协议记忆；文件列表支持多选复制路径（⇧⌘C）与复制 URL（⌃⌘C）。",
+    "releaseNotesEn": "AetherTransfer v${VERSION} (Transmit 5 Strict Parity): File Rules adds the Kind predicate, KB/MB/GB size units, relative date operators (withinLast / notWithinLast), and an inline Rule Tester; Synchronize adds preview category filter pills (SyncPreviewFilter), pre-flight safety confirmation guards (SyncSafetyAdvisor), and live progress/summary reporting; SSH Key Manager adds secure private key import (0o600, symlink and oversized guards), SHA-256 fingerprints, copy public/private key (with confirmation), and delete; Servers Launchpad adds custom folder management, Clear History, Export JSON (no passwords) vs encrypted .aethersync choice, and Quick Connect last-protocol memory; and file browsers add multi-select Copy Path (⇧⌘C) and Copy URL (⌃⌘C)."
   }
 }
 JSON
