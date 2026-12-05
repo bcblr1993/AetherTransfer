@@ -351,10 +351,13 @@ final class RulesAndTranscriptStore: ObservableObject {
                 )
                 handleCompletedTransfer(item)
             case .failed:
+                let rawError = TranscriptRedactor.sanitize(item.error ?? "Unknown error")
+                let diagnosis = TransferErrorDiagnostics.diagnose(rawError, protocolKind: profile?.protocolKind)
+                let summaryPart = diagnosis.category == .unknown ? rawError : "\(diagnosis.summary) — \(diagnosis.technicalDetail)"
                 appendTranscript(
                     for: profile,
                     category: .error,
-                    message: "Transfer failed [\(item.name)]: \(item.error ?? "Unknown error")"
+                    message: "Transfer failed [\(item.name)]: \(summaryPart) | \(diagnosis.suggestion)"
                 )
             case .cancelled:
                 appendTranscript(

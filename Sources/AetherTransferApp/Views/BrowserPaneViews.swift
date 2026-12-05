@@ -936,9 +936,9 @@ struct MainView: View {
                 .transition(.opacity)
             }
         }
-        .alert(L10n.tr("操作失败", "Operation Failed"), isPresented: Binding(get: { workspace.error != nil }, set: { if !$0 { workspace.error = nil } })) {
+        .alert(workspace.errorAlertTitle, isPresented: Binding(get: { workspace.error != nil }, set: { if !$0 { workspace.error = nil } })) {
             Button(L10n.tr("确定", "OK")) { workspace.error = nil }
-        } message: { Text(workspace.error ?? "") }
+        } message: { Text(workspace.errorAlertMessage) }
         .sheet(item: $workspace.hostChallenge) { challenge in
             HostChallengeDialog(challenge: challenge, workspace: workspace)
         }
@@ -1327,7 +1327,7 @@ private struct SecondRemoteHostChallengeDialog: View {
             HStack {
                 Button(L10n.tr("取消", "Cancel")) {
                     layout.secondRemoteHostChallenge = nil
-                    layout.disconnectSecondRemote()
+                    layout.disconnectSecondRemote(workspace: workspace)
                 }
                 Spacer()
                 Button(L10n.tr("信任并连接", "Trust & Connect")) {
@@ -1989,6 +1989,12 @@ struct FilePaneView: View {
             },
             onActivate: { entry in
                 activateEntry(entry)
+            },
+            onInlineRename: { entry, newName in
+                workspace.renameEntry(entry, to: newName, in: role, layout: layout)
+            },
+            onGoParent: {
+                workspace.parentPane(role: role, layout: layout)
             },
             loadChildren: { entry in
                 try await workspace.loadOutlineChildren(for: entry, role: role, layout: layout)

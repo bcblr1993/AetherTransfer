@@ -8,6 +8,23 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
+
+#define AT_POOL_MAX_PER_KEY 4
+#define AT_POOL_MAX_TOTAL 24
+#define AT_POOL_TTL_MS 60000LL
+
+typedef struct {
+    CURL *curl;
+    char *key;
+    int64_t inserted_at_ms;
+} ATPoolEntry;
+
+static pthread_mutex_t at_pool_mutex = PTHREAD_MUTEX_INITIALIZER;
+static ATPoolEntry at_pool_entries[AT_POOL_MAX_TOTAL];
+static size_t at_pool_count = 0;
+static int64_t at_pool_hits = 0;
+static int64_t at_pool_misses = 0;
 
 struct ATRequest {
     CURL *curl;
@@ -17,6 +34,7 @@ struct ATRequest {
     size_t length;
     char *host_key;
     char *fingerprint;
+    char *pool_key;
     ATProgress progress;
     void *context;
     int64_t offset;
@@ -25,7 +43,119 @@ struct ATRequest {
     int window;
     int is_sftp;
     int ascii_mode;
+    int reusable;
 };
+
+static int64_t monotonic_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static size_t pool_remove_at_locked(size_t idx, CURL **evicted_out, size_t evicted_cap, size_t evicted_count) {
+    CURL *curl = at_pool_entries[idx].curl;
+    free(at_pool_entries[idx].key);
+    for (size_t j = idx + 1; j < at_pool_count; j++) {
+        at_pool_entries[j - 1] = at_pool_entries[j];
+    }
+    at_pool_count--;
+    if (curl && evicted_out && evicted_count < evicted_cap) {
+        evicted_out[evicted_count++] = curl;
+    }
+    return evicted_count;
+}
+
+static size_t pool_prune_expired_locked(int64_t now_ms, CURL **evicted_out, size_t evicted_cap, size_t evicted_count) {
+    size_t i = 0;
+    while (i < at_pool_count) {
+        if (now_ms - at_pool_entries[i].inserted_at_ms >= AT_POOL_TTL_MS) {
+            evicted_count = pool_remove_at_locked(i, evicted_out, evicted_cap, evicted_count);
+        } else {
+            i++;
+        }
+    }
+    return evicted_count;
+}
+
+static void cleanup_curls(CURL **curls, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        if (curls[i]) curl_easy_cleanup(curls[i]);
+    }
+}
+
+static CURL *pool_borrow(const char *pool_key) {
+    CURL *evicted[AT_POOL_MAX_TOTAL];
+    size_t evicted_count = 0;
+    CURL *borrowed = NULL;
+    int64_t now_ms = monotonic_now_ms();
+
+    pthread_mutex_lock(&at_pool_mutex);
+    evicted_count = pool_prune_expired_locked(now_ms, evicted, AT_POOL_MAX_TOTAL, 0);
+    for (size_t i = at_pool_count; i > 0; i--) {
+        size_t idx = i - 1;
+        if (strcmp(at_pool_entries[idx].key, pool_key) == 0) {
+            borrowed = at_pool_entries[idx].curl;
+            free(at_pool_entries[idx].key);
+            for (size_t j = idx + 1; j < at_pool_count; j++) {
+                at_pool_entries[j - 1] = at_pool_entries[j];
+            }
+            at_pool_count--;
+            at_pool_hits++;
+            break;
+        }
+    }
+    if (!borrowed) {
+        at_pool_misses++;
+    }
+    pthread_mutex_unlock(&at_pool_mutex);
+
+    cleanup_curls(evicted, evicted_count);
+    if (borrowed) {
+        curl_easy_reset(borrowed);
+        return borrowed;
+    }
+    return curl_easy_init();
+}
+
+static void pool_return(const char *pool_key, CURL *curl) {
+    if (!curl) return;
+    // Reset before storing so no callback/userdata pointers reference the freed ATRequest.
+    curl_easy_reset(curl);
+    char *key_copy = strdup(pool_key);
+    if (!key_copy) {
+        curl_easy_cleanup(curl);
+        return;
+    }
+
+    CURL *evicted[AT_POOL_MAX_TOTAL + 1];
+    size_t evicted_count = 0;
+    int64_t now_ms = monotonic_now_ms();
+
+    pthread_mutex_lock(&at_pool_mutex);
+    evicted_count = pool_prune_expired_locked(now_ms, evicted, AT_POOL_MAX_TOTAL + 1, 0);
+
+    size_t key_count = 0;
+    size_t first_match = (size_t)-1;
+    for (size_t i = 0; i < at_pool_count; i++) {
+        if (strcmp(at_pool_entries[i].key, key_copy) == 0) {
+            if (first_match == (size_t)-1) first_match = i;
+            key_count++;
+        }
+    }
+    if (key_count >= AT_POOL_MAX_PER_KEY && first_match != (size_t)-1) {
+        evicted_count = pool_remove_at_locked(first_match, evicted, AT_POOL_MAX_TOTAL + 1, evicted_count);
+    }
+    if (at_pool_count >= AT_POOL_MAX_TOTAL) {
+        evicted_count = pool_remove_at_locked(0, evicted, AT_POOL_MAX_TOTAL + 1, evicted_count);
+    }
+    at_pool_entries[at_pool_count].curl = curl;
+    at_pool_entries[at_pool_count].key = key_copy;
+    at_pool_entries[at_pool_count].inserted_at_ms = now_ms;
+    at_pool_count++;
+    pthread_mutex_unlock(&at_pool_mutex);
+
+    cleanup_curls(evicted, evicted_count);
+}
 static pthread_once_t initialized = PTHREAD_ONCE_INIT;
 static void initialize(void) { curl_global_init(CURL_GLOBAL_DEFAULT); }
 static size_t collect(char *data, size_t size, size_t count, void *ctx) {
@@ -73,14 +203,22 @@ static int hostkey(void *ctx, int type, const char *key, size_t length) {
     if (r->fingerprint && strcmp(r->fingerprint, r->host_key) == 0) return CURLKHMATCH_OK;
     return CURLKHMATCH_MISMATCH;
 }
-ATRequest *at_create(const char *url, const char *user, const char *password,
-                    const char *key, const char *passphrase, const char *fingerprint) {
+ATRequest *at_create_pooled(const char *pool_key, const char *url, const char *user, const char *password,
+                            const char *key, const char *passphrase, const char *fingerprint) {
     pthread_once(&initialized, initialize);
     ATRequest *r = calloc(1, sizeof(*r));
     if (!r) return NULL;
     atomic_init(&r->cancelled, 0);
-    r->curl = curl_easy_init();
-    if (!r->curl) { free(r); return NULL; }
+    r->reusable = 0;
+    if (pool_key && *pool_key) {
+        r->pool_key = strdup(pool_key);
+        if (!r->pool_key) { free(r); return NULL; }
+        r->curl = pool_borrow(pool_key);
+    } else {
+        r->curl = curl_easy_init();
+    }
+    if (!r->curl) { free(r->pool_key); free(r); return NULL; }
+    r->error[0] = 0;
     if (fingerprint && *fingerprint) r->fingerprint = strdup(fingerprint);
     curl_easy_setopt(r->curl, CURLOPT_URL, url);
     curl_easy_setopt(r->curl, CURLOPT_USERNAME, user);
@@ -111,6 +249,74 @@ ATRequest *at_create(const char *url, const char *user, const char *password,
     }
     return r;
 }
+ATRequest *at_create(const char *url, const char *user, const char *password,
+                     const char *key, const char *passphrase, const char *fingerprint) {
+    return at_create_pooled(NULL, url, user, password, key, passphrase, fingerprint);
+}
+void at_pool_drain_key(const char *pool_key) {
+    if (!pool_key || !*pool_key) return;
+    CURL *evicted[AT_POOL_MAX_TOTAL];
+    size_t evicted_count = 0;
+
+    pthread_mutex_lock(&at_pool_mutex);
+    size_t i = 0;
+    while (i < at_pool_count) {
+        if (strcmp(at_pool_entries[i].key, pool_key) == 0) {
+            evicted_count = pool_remove_at_locked(i, evicted, AT_POOL_MAX_TOTAL, evicted_count);
+        } else {
+            i++;
+        }
+    }
+    pthread_mutex_unlock(&at_pool_mutex);
+
+    cleanup_curls(evicted, evicted_count);
+}
+void at_pool_drain_all(void) {
+    CURL *evicted[AT_POOL_MAX_TOTAL];
+    size_t evicted_count = 0;
+
+    pthread_mutex_lock(&at_pool_mutex);
+    for (size_t i = 0; i < at_pool_count; i++) {
+        evicted[evicted_count++] = at_pool_entries[i].curl;
+        free(at_pool_entries[i].key);
+    }
+    at_pool_count = 0;
+    pthread_mutex_unlock(&at_pool_mutex);
+
+    cleanup_curls(evicted, evicted_count);
+}
+int at_pool_idle_count(const char *pool_key) {
+    CURL *evicted[AT_POOL_MAX_TOTAL];
+    size_t evicted_count = 0;
+    int count = 0;
+    int64_t now_ms = monotonic_now_ms();
+
+    pthread_mutex_lock(&at_pool_mutex);
+    evicted_count = pool_prune_expired_locked(now_ms, evicted, AT_POOL_MAX_TOTAL, 0);
+    if (!pool_key) {
+        count = (int)at_pool_count;
+    } else if (*pool_key) {
+        for (size_t i = 0; i < at_pool_count; i++) {
+            if (strcmp(at_pool_entries[i].key, pool_key) == 0) count++;
+        }
+    }
+    pthread_mutex_unlock(&at_pool_mutex);
+
+    cleanup_curls(evicted, evicted_count);
+    return count;
+}
+int64_t at_pool_total_hits(void) {
+    pthread_mutex_lock(&at_pool_mutex);
+    int64_t hits = at_pool_hits;
+    pthread_mutex_unlock(&at_pool_mutex);
+    return hits;
+}
+int64_t at_pool_total_misses(void) {
+    pthread_mutex_lock(&at_pool_mutex);
+    int64_t misses = at_pool_misses;
+    pthread_mutex_unlock(&at_pool_mutex);
+    return misses;
+}
 void at_cancel(ATRequest *r) { atomic_store(&r->cancelled, 1); }
 int at_set_ca_bundle(ATRequest *r, const char *path) {
     if (!r || !path || !*path) return CURLE_BAD_FUNCTION_ARGUMENT;
@@ -118,7 +324,12 @@ int at_set_ca_bundle(ATRequest *r, const char *path) {
 }
 void at_destroy(ATRequest *r) {
     if (!r) return;
-    curl_easy_cleanup(r->curl);
+    if (r->curl && r->pool_key && r->reusable && !atomic_load(&r->cancelled)) {
+        pool_return(r->pool_key, r->curl);
+    } else if (r->curl) {
+        curl_easy_cleanup(r->curl);
+    }
+    free(r->pool_key);
     free(r->result); free(r->host_key); free(r->fingerprint); free(r);
 }
 int at_transfer_window(ATRequest *r, int64_t offset, int64_t end, int64_t total) {
@@ -270,6 +481,9 @@ int64_t at_file_time(ATRequest *r) {
     return time;
 }
 int at_perform(ATRequest *r, int mode, const char *local, const char *commands, ATProgress p, void *ctx) {
+    if (!r) return CURLE_BAD_FUNCTION_ARGUMENT;
+    r->reusable = 0;
+    r->error[0] = 0;
     r->progress = p; r->context = ctx;
     FILE *f = NULL;
     struct curl_slist *quotes = NULL;
@@ -329,6 +543,7 @@ int at_perform(ATRequest *r, int mode, const char *local, const char *commands, 
     if (f && fclose(f) != 0 && code == CURLE_OK) { snprintf(r->error, sizeof(r->error), "Cannot flush local file"); code = CURLE_WRITE_ERROR; }
     curl_slist_free_all(quotes);
     if (code != CURLE_OK && !r->error[0]) snprintf(r->error, sizeof(r->error), "%s", curl_easy_strerror(code));
+    r->reusable = (code == CURLE_OK && !atomic_load(&r->cancelled)) ? 1 : 0;
     return code;
 }
 static int is_ftp_data_command(const char *cmd) {
@@ -344,6 +559,7 @@ static int is_ftp_data_command(const char *cmd) {
 }
 int at_perform_raw(ATRequest *r, const char *command) {
     if (!r || !command || !*command) return CURLE_BAD_FUNCTION_ARGUMENT;
+    r->reusable = 0;
     free(r->result);
     r->result = NULL;
     r->length = 0;
@@ -377,6 +593,7 @@ int at_perform_raw(ATRequest *r, const char *command) {
     CURLcode code = curl_easy_perform(r->curl);
     curl_slist_free_all(quotes);
     if (code != CURLE_OK && !r->error[0]) snprintf(r->error, sizeof(r->error), "%s", curl_easy_strerror(code));
+    r->reusable = (code == CURLE_OK && !atomic_load(&r->cancelled)) ? 1 : 0;
     return code;
 }
 const char *at_error(ATRequest *r) { return r->error; }

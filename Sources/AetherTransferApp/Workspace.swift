@@ -78,7 +78,27 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     @Published var loadingLocal = false
     @Published var loadingRemote = false
     @Published var showHidden = false
-    @Published var error: String?
+    @Published var error: String? {
+        didSet {
+            guard !isApplyingPrecomputedDiagnosis else { return }
+            if let error {
+                let trimmed = error.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    errorDiagnosis = nil
+                    activeErrorProtocolKind = nil
+                } else {
+                    let proto = activeErrorProtocolKind ?? connectedProfile?.protocolKind
+                    errorDiagnosis = TransferErrorDiagnostics.diagnose(trimmed, protocolKind: proto)
+                }
+            } else {
+                errorDiagnosis = nil
+                activeErrorProtocolKind = nil
+            }
+        }
+    }
+    @Published var errorDiagnosis: ErrorDiagnosis?
+    private var activeErrorProtocolKind: TransferProtocol?
+    private var isApplyingPrecomputedDiagnosis = false
     @Published var hostChallenge: HostChallenge?
     @Published var passwordPrompt: ServerProfile?
     @Published var connectedProfile: ServerProfile?
@@ -234,11 +254,14 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     private var cachedSyncLocalFiles: [LocalFileItem] = []
     private var cachedSyncRemoteFiles: [FileEntry] = []
 
+    let directoryCache = DirectoryListingCache()
     private var credentials = Credentials()
     private let store = ProfileStore()
     private let queue = TransferQueueManager(maxConcurrentTransfers: 3)
     private var browseTask: Task<Void, Never>?
     private var localTask: Task<Void, Never>?
+    private var scheduledRemoteRefreshTask: Task<Void, Never>?
+    private var scheduledLocalRefreshTask: Task<Void, Never>?
     private var localGeneration = UUID()
     private var remoteGeneration = UUID()
     private var pendingDropletUpload: (urls: [URL], profile: ServerProfile, remotePath: String)?
@@ -506,7 +529,12 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         guard let activeClient = client(for: role, layout: layout) else {
             throw TransferError.invalidConnection
         }
-        return try await activeClient.list(entry.path)
+        if let cached = directoryCache.entries(for: activeClient.profile.id, path: entry.path) {
+            return cached
+        }
+        let entries = try await activeClient.list(entry.path)
+        directoryCache.store(entries, for: activeClient.profile.id, path: entry.path)
+        return entries
     }
 
     func clearConnectionHistory() {
@@ -714,15 +742,101 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         }
     }
 
+    // MARK: - Error Presentation & Session Pool Lifecycle
+    var errorSuggestion: String? {
+        errorDiagnosis?.suggestion
+    }
+
+    var errorAlertTitle: String {
+        if let diagnosis = errorDiagnosis, diagnosis.category != .unknown {
+            return diagnosis.summary
+        }
+        return L10n.tr("操作失败", "Operation Failed")
+    }
+
+    var errorAlertMessage: String {
+        guard let diagnosis = errorDiagnosis else {
+            return TranscriptRedactor.sanitize(error ?? "")
+        }
+        if diagnosis.category != .unknown {
+            if diagnosis.technicalDetail.isEmpty {
+                return diagnosis.suggestion
+            }
+            return """
+            \(diagnosis.suggestion)
+
+            \(L10n.tr("技术详情：", "Technical details: "))\(diagnosis.technicalDetail)
+            """
+        }
+        if diagnosis.technicalDetail.isEmpty {
+            return diagnosis.suggestion
+        }
+        return """
+        \(diagnosis.technicalDetail)
+
+        \(diagnosis.suggestion)
+        """
+    }
+
+    func presentError(_ error: any Error, protocolKind: TransferProtocol? = nil) {
+        let proto = protocolKind ?? connectedProfile?.protocolKind
+        let diagnosis = TransferErrorDiagnostics.diagnose(error, protocolKind: proto)
+        activeErrorProtocolKind = proto
+        isApplyingPrecomputedDiagnosis = true
+        self.error = diagnosis.technicalDetail
+        self.errorDiagnosis = diagnosis
+        isApplyingPrecomputedDiagnosis = false
+    }
+
+    func presentErrorMessage(_ message: String, protocolKind: TransferProtocol? = nil) {
+        let proto = protocolKind ?? connectedProfile?.protocolKind
+        let sanitized = TranscriptRedactor.sanitize(message)
+        activeErrorProtocolKind = proto
+        isApplyingPrecomputedDiagnosis = true
+        self.error = sanitized
+        self.errorDiagnosis = sanitized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? nil
+            : TransferErrorDiagnostics.diagnose(sanitized, protocolKind: proto)
+        isApplyingPrecomputedDiagnosis = false
+    }
+
+    func drainSessionPool(for profile: ServerProfile, credentials: Credentials) {
+        let proxyConfig = NetworkProxyStore.shared.load()
+        let proxyPassword = proxyConfig.isProxyActive ? ((try? ProxyCredentialStore.load()) ?? "") : ""
+        ConnectionSessionPool.drain(
+            for: profile,
+            credentials: credentials,
+            proxyConfig: proxyConfig,
+            proxyPassword: proxyPassword
+        )
+    }
+
+    func drainConnectedSessionPool() {
+        guard let activeProfile = connectedProfile else { return }
+        drainSessionPool(for: activeProfile, credentials: credentials)
+    }
+
     // MARK: - Profile Persistence & Bookmark Management
     func persist() { do { try store.save(profiles) } catch { self.error = error.localizedDescription } }
 
     func save(_ profile: ServerProfile, credentials: Credentials, remember: Bool) throws {
         try profile.validate()
+        let previousProfile = profiles.first(where: { $0.id == profile.id })
+        let previousCredentials = try? CredentialStore.loadCredentials(id: profile.id)
         try CredentialStore.store(credentials, id: profile.id, remember: remember)
         if let index = profiles.firstIndex(where: { $0.id == profile.id }) { profiles[index] = profile }
         else { profiles.append(profile) }
         try store.save(profiles)
+
+        if let previousProfile, let previousCredentials {
+            drainSessionPool(for: previousProfile, credentials: previousCredentials)
+        } else if previousProfile != nil {
+            ConnectionSessionPool.drainAll()
+        }
+        drainSessionPool(for: profile, credentials: credentials)
+        if connectedProfile?.id == profile.id {
+            drainSessionPool(for: connectedProfile!, credentials: self.credentials)
+        }
     }
 
     func loadCredentials(for profile: ServerProfile) -> Credentials {
@@ -852,6 +966,8 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     }
 
     func cancelConnecting() {
+        scheduledRemoteRefreshTask?.cancel()
+        scheduledRemoteRefreshTask = nil
         browseTask?.cancel()
         remoteGeneration = UUID()
         connecting = false
@@ -868,12 +984,17 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             return
         }
         let previousProfile = connectedProfile
+        let previousCredentials = credentials
+        scheduledRemoteRefreshTask?.cancel()
+        scheduledRemoteRefreshTask = nil
         needsConnectionHistoryRecord = false
         browseTask?.cancel(); remoteGeneration = UUID(); connectedProfile = nil; remoteFiles = []
         remoteSelection = []; connecting = false; loadingRemote = false
         tabManager.clearActiveConnection(fallbackTitle: L10n.tr("本地工作区", "Local Workspace"))
         saveActiveTabSnapshot()
         if let previousProfile {
+            directoryCache.invalidateAll(for: previousProfile.id)
+            drainSessionPool(for: previousProfile, credentials: previousCredentials)
             let label = previousProfile.name.isEmpty ? previousProfile.host : previousProfile.name
             rulesAndTranscriptStore.appendTranscript(
                 for: previousProfile,
@@ -881,10 +1002,14 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                 message: "Disconnected from \(label)"
             )
         }
+        if layout.secondRemoteProfile == nil {
+            ConnectionSessionPool.drainAll()
+        }
     }
 
     func approveHostKey() {
         guard let challenge = hostChallenge else { return }
+        drainSessionPool(for: challenge.profile, credentials: credentials)
         var profile = challenge.profile; profile.trustedHostKey = challenge.key
         if let index = profiles.firstIndex(where: { $0.id == profile.id }) { profiles[index] = profile; persist() }
         hostChallenge = nil; connect(profile, credentials: credentials, bypassSTS: true)
@@ -902,7 +1027,8 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             remoteHistory.navigateTo(targetRemote)
             remotePath = remoteHistory.currentPath
             tabManager.updateActiveTab(remotePath: remotePath)
-            refreshRemote()
+            let hydrated = hydrateRemoteFromCacheIfAvailable()
+            refreshRemote(showSpinner: !hydrated)
         }
     }
 
@@ -910,7 +1036,8 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         remoteHistory.navigateTo(path)
         remotePath = remoteHistory.currentPath
         tabManager.updateActiveTab(remotePath: remotePath)
-        refreshRemote()
+        let hydrated = hydrateRemoteFromCacheIfAvailable()
+        refreshRemote(showSpinner: !hydrated)
 
         if isSyncBrowsingEnabled,
            let targetLocal = syncNavManager.localPathForRemoteNavigation(to: path) {
@@ -925,11 +1052,14 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         if remote {
             if remoteHistory.goBack() {
                 remotePath = remoteHistory.currentPath
-                refreshRemote()
+                tabManager.updateActiveTab(remotePath: remotePath)
+                let hydrated = hydrateRemoteFromCacheIfAvailable()
+                refreshRemote(showSpinner: !hydrated)
             }
         } else {
             if localHistory.goBack() {
                 localPath = localHistory.currentPath
+                tabManager.updateActiveTab(localPath: localPath)
                 refreshLocal()
             }
         }
@@ -939,17 +1069,60 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         if remote {
             if remoteHistory.goForward() {
                 remotePath = remoteHistory.currentPath
-                refreshRemote()
+                tabManager.updateActiveTab(remotePath: remotePath)
+                let hydrated = hydrateRemoteFromCacheIfAvailable()
+                refreshRemote(showSpinner: !hydrated)
             }
         } else {
             if localHistory.goForward() {
                 localPath = localHistory.currentPath
+                tabManager.updateActiveTab(localPath: localPath)
                 refreshLocal()
             }
         }
     }
 
+    @discardableResult
+    private func hydrateRemoteFromCacheIfAvailable() -> Bool {
+        guard let profileID = connectedProfile?.id,
+              let cached = directoryCache.entries(for: profileID, path: remotePath) else {
+            return false
+        }
+        remoteFiles = cached
+        remoteSelection = []
+        loadingRemote = false
+        return true
+    }
+
+    func scheduleRemoteRefresh(delayMs: Int = 250) {
+        scheduledRemoteRefreshTask?.cancel()
+        let clampedMs = max(0, delayMs)
+        scheduledRemoteRefreshTask = Task { @MainActor [weak self] in
+            if clampedMs > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(clampedMs) * 1_000_000)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.scheduledRemoteRefreshTask = nil
+            self.refreshRemote()
+        }
+    }
+
+    func scheduleLocalRefresh(delayMs: Int = 250) {
+        scheduledLocalRefreshTask?.cancel()
+        let clampedMs = max(0, delayMs)
+        scheduledLocalRefreshTask = Task { @MainActor [weak self] in
+            if clampedMs > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(clampedMs) * 1_000_000)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.scheduledLocalRefreshTask = nil
+            self.refreshLocal()
+        }
+    }
+
     func refreshLocal() {
+        scheduledLocalRefreshTask?.cancel()
+        scheduledLocalRefreshTask = nil
         localTask?.cancel()
         let path = localPath, hidden = showHidden, generation = UUID()
         localGeneration = generation; loadingLocal = true
@@ -958,16 +1131,19 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                 let files = try await Task.detached { try LocalFiles.list(URL(fileURLWithPath: path), showHidden: hidden) }.value
                 guard generation == localGeneration else { return }
                 localFiles = files; localSelection = []
-            } catch { if generation == localGeneration { self.error = error.localizedDescription } }
+            } catch { if generation == localGeneration { self.presentError(error) } }
             if generation == localGeneration { loadingLocal = false }
         }
     }
 
-    func refreshRemote() {
+    func refreshRemote(showSpinner: Bool = true) {
+        scheduledRemoteRefreshTask?.cancel()
+        scheduledRemoteRefreshTask = nil
         guard let client else { return }
         browseTask?.cancel()
         let path = remotePath, generation = UUID()
-        remoteGeneration = generation; loadingRemote = true
+        remoteGeneration = generation
+        loadingRemote = showSpinner
         rulesAndTranscriptStore.appendTranscript(
             for: client.profile,
             category: .command,
@@ -977,7 +1153,14 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             do {
                 let files = try await client.list(path)
                 guard generation == remoteGeneration else { return }
-                remoteFiles = files; remoteSelection = []
+                directoryCache.store(files, for: client.profile.id, path: path)
+                remoteFiles = files
+                if showSpinner {
+                    remoteSelection = []
+                } else {
+                    let validIDs = Set(files.map(\.id))
+                    remoteSelection = remoteSelection.intersection(validIDs)
+                }
                 if needsConnectionHistoryRecord {
                     needsConnectionHistoryRecord = false
                     recordConnectionHistory(for: client.profile, remotePath: path)
@@ -996,9 +1179,9 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                         message: "Host key verification required for \(client.profile.host)"
                     )
                     hostChallenge = HostChallenge(key: key, profile: client.profile)
-                } else { error = failure.localizedDescription }
+                } else { presentError(failure, protocolKind: client.profile.protocolKind) }
             } catch is CancellationError { }
-            catch { if generation == remoteGeneration { self.error = error.localizedDescription } }
+            catch { if generation == remoteGeneration { self.presentError(error, protocolKind: client.profile.protocolKind) } }
             if generation == remoteGeneration { loadingRemote = false; connecting = false }
         }
     }
@@ -1119,10 +1302,13 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                     overwrite: overwrite
                 )
                 try await task.run(client: activeClient, progress: progress)
-                await MainActor.run { self?.refreshRemote() }
+                await MainActor.run {
+                    self?.directoryCache.invalidate(profileID: activeClient.profile.id, path: targetDir)
+                    self?.scheduleRemoteRefresh()
+                }
             }
             return targetName
-        } catch { self.error = error.localizedDescription; return nil }
+        } catch { self.presentError(error, protocolKind: client.profile.protocolKind); return nil }
     }
 
     private func uploadDirectory(_ entry: FileEntry, to targetDir: String, existing: [String], client: RemoteClient, bypassingRules: Bool = false) -> String? {
@@ -1137,6 +1323,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             guard let self else { return }
             do {
                 try await client.mkdirRecursive(baseRemoteFolder)
+                self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: targetDir)
                 let rawItems = try await Task.detached(priority: .userInitiated) {
                     try LocalFiles.walk(rootURL, showHidden: includeHidden)
                 }.value
@@ -1172,11 +1359,15 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                                 overwrite: finalOverwrite
                             )
                             try await task.run(client: activeClient, progress: progress)
+                            await MainActor.run {
+                                self?.directoryCache.invalidateSubtree(profileID: activeClient.profile.id, prefix: targetDir)
+                                self?.scheduleRemoteRefresh()
+                            }
                         }
                     }
                 }
-                refreshRemote()
-            } catch { self.error = error.localizedDescription }
+                scheduleRemoteRefresh()
+            } catch { self.presentError(error, protocolKind: client.profile.protocolKind) }
         }
         return folderName
     }
@@ -1233,7 +1424,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                 overwrite: overwrite
             )
             try await task.run(client: activeClient, progress: progress)
-            await MainActor.run { self?.refreshLocal() }
+            await MainActor.run { self?.scheduleLocalRefresh() }
         }
         return targetName
     }
@@ -1280,11 +1471,12 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                                 overwrite: finalOverwrite
                             )
                             try await task.run(client: activeClient, progress: progress)
+                            await MainActor.run { self?.scheduleLocalRefresh() }
                         }
                     }
                 }
-                refreshLocal()
-            } catch { self.error = error.localizedDescription }
+                scheduleLocalRefresh()
+            } catch { self.presentError(error, protocolKind: client.profile.protocolKind) }
         }
         return folderName
     }
@@ -1404,29 +1596,52 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         do {
             try RemotePath.validateName(name)
             if remote, let client {
-                let path = try RemotePath.join(remotePath, name)
-                Task { do { try await client.mkdir(path); refreshRemote() } catch { self.error = error.localizedDescription } }
+                let targetParent = remotePath
+                let path = try RemotePath.join(targetParent, name)
+                Task {
+                    do {
+                        try await client.mkdir(path)
+                        self.directoryCache.invalidate(profileID: client.profile.id, path: targetParent)
+                        self.refreshRemote()
+                    } catch { self.presentError(error, protocolKind: client.profile.protocolKind) }
+                }
             } else {
                 try FileManager.default.createDirectory(at: URL(fileURLWithPath: localPath).appendingPathComponent(name), withIntermediateDirectories: false)
                 refreshLocal()
             }
-        } catch { self.error = error.localizedDescription }
+        } catch { self.presentError(error, protocolKind: remote ? connectedProfile?.protocolKind : nil) }
     }
 
     func rename(_ entry: FileEntry, remote: Bool) {
         guard let name = askName(title: L10n.tr("重命名", "Rename"), initial: entry.name) else { return }
+        performRename(entry, to: name, remote: remote)
+    }
+
+    func performRename(_ entry: FileEntry, to proposedName: String, remote: Bool) {
         do {
-            try RemotePath.validateName(name)
+            try RemotePath.validateName(proposedName)
             let parentDir = RemotePath.parent(entry.path)
             if remote, let client {
-                let destination = try RemotePath.join(parentDir, name)
-                if remoteFiles.contains(where: { $0.path == destination }) { throw TransferError.conflict(name) }
-                Task { do { try await client.rename(entry.path, to: destination); refreshRemote() } catch { self.error = error.localizedDescription } }
+                let destination = try RemotePath.join(parentDir, proposedName)
+                if destination == entry.path { return }
+                if parentDir == remotePath && remoteFiles.contains(where: { $0.path == destination }) {
+                    throw TransferError.conflict(proposedName)
+                }
+                Task {
+                    do {
+                        try await client.rename(entry.path, to: destination)
+                        self.directoryCache.invalidate(profileID: client.profile.id, path: parentDir)
+                        if entry.isDirectory {
+                            self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: entry.path)
+                        }
+                        self.refreshRemote()
+                    } catch { self.presentError(error, protocolKind: client.profile.protocolKind) }
+                }
             } else {
-                try FileManager.default.moveItem(at: URL(fileURLWithPath: entry.path), to: URL(fileURLWithPath: parentDir).appendingPathComponent(name))
+                try FileManager.default.moveItem(at: URL(fileURLWithPath: entry.path), to: URL(fileURLWithPath: parentDir).appendingPathComponent(proposedName))
                 refreshLocal()
             }
-        } catch { self.error = error.localizedDescription }
+        } catch { self.presentError(error, protocolKind: remote ? connectedProfile?.protocolKind : nil) }
     }
 
     func delete(_ entry: FileEntry, remote: Bool) {
@@ -1441,10 +1656,20 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         if remote, let client {
-            Task { do { try await client.remove(entry.path, directory: entry.isDirectory); refreshRemote() } catch { self.error = error.localizedDescription } }
+            let parentDir = RemotePath.parent(entry.path)
+            Task {
+                do {
+                    try await client.remove(entry.path, directory: entry.isDirectory)
+                    self.directoryCache.invalidate(profileID: client.profile.id, path: parentDir)
+                    if entry.isDirectory {
+                        self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: entry.path)
+                    }
+                    self.refreshRemote()
+                } catch { self.presentError(error, protocolKind: client.profile.protocolKind) }
+            }
         } else {
             do { try FileManager.default.trashItem(at: URL(fileURLWithPath: entry.path), resultingItemURL: nil); refreshLocal() }
-            catch { self.error = error.localizedDescription }
+            catch { self.presentError(error) }
         }
     }
 
@@ -1693,17 +1918,19 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
 
     func applyPermissions(to entry: FileEntry, permissions: POSIXPermissions, remote: Bool) {
         if remote, let client {
+            let parentDir = RemotePath.parent(entry.path)
             Task {
                 do {
                     try await client.chmod(entry.path, permissions: permissions)
-                    refreshRemote()
-                } catch { self.error = error.localizedDescription }
+                    self.directoryCache.invalidate(profileID: client.profile.id, path: parentDir)
+                    self.refreshRemote()
+                } catch { self.presentError(error, protocolKind: client.profile.protocolKind) }
             }
         } else {
             do {
                 try FileManager.default.setAttributes([.posixPermissions: permissions.octalInt], ofItemAtPath: entry.path)
                 refreshLocal()
-            } catch { self.error = error.localizedDescription }
+            } catch { self.presentError(error) }
         }
     }
 
@@ -1712,17 +1939,18 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         guard !validPlans.isEmpty else { return }
         Task {
             if remote, let client {
+                let baseRemote = remotePath
                 for plan in validPlans {
                     do {
-                        let source = try RemotePath.join(remotePath, plan.originalName)
-                        let target = try RemotePath.join(remotePath, plan.newName)
+                        let source = try RemotePath.join(baseRemote, plan.originalName)
+                        let target = try RemotePath.join(baseRemote, plan.newName)
                         try await client.rename(source, to: target)
                     } catch {
-                        self.error = L10n.tr("重命名 \(plan.originalName) 失败: \(error.localizedDescription)",
-                                             "Failed to rename \(plan.originalName): \(error.localizedDescription)")
+                        self.presentError(error, protocolKind: client.profile.protocolKind)
                     }
                 }
-                refreshRemote()
+                self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: baseRemote)
+                self.refreshRemote()
             } else {
                 let localDir = URL(fileURLWithPath: localPath)
                 for plan in validPlans {
@@ -1903,8 +2131,9 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                                 message: "External editor auto-upload completed: \(session.entryName) -> \(session.remotePath)"
                             )
                             self?.flashNotice(L10n.tr("已自动回传外部修改：\(session.entryName)", "Auto-uploaded saved changes: \(session.entryName)"))
+                            self?.directoryCache.invalidate(profileID: session.profile.id, path: RemotePath.parent(session.remotePath))
                             if self?.connectedProfile?.id == session.profile.id {
-                                self?.refreshRemote()
+                                self?.scheduleRemoteRefresh()
                             }
                         }
                     }
@@ -1987,12 +2216,18 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             }
         } else if payload.sourceRemote && targetRemote, let client {
             if payload.operation == .move {
+                let targetDir = remotePath
                 Task {
                     for item in payload.entries {
-                        if let dst = try? RemotePath.join(remotePath, item.name), dst != item.path {
+                        if let dst = try? RemotePath.join(targetDir, item.name), dst != item.path {
                             try? await client.rename(item.path, to: dst)
+                            self.directoryCache.invalidate(profileID: client.profile.id, path: RemotePath.parent(item.path))
+                            if item.isDirectory {
+                                self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: item.path)
+                            }
                         }
                     }
+                    self.directoryCache.invalidate(profileID: client.profile.id, path: targetDir)
                     self.clipboard = nil
                     self.refreshRemote()
                 }
@@ -2101,7 +2336,10 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                 try await activeClient.download(entry.path, to: tempFile, overwrite: true)
                 defer { try? FileManager.default.removeItem(at: tempFile) }
                 try await activeClient.upload(tempFile, to: targetRemote, overwrite: false, progress: progress)
-                await MainActor.run { self?.refreshRemote() }
+                await MainActor.run {
+                    self?.directoryCache.invalidate(profileID: activeClient.profile.id, path: RemotePath.parent(targetRemote))
+                    self?.scheduleRemoteRefresh()
+                }
             }
         }
     }
@@ -2199,8 +2437,9 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                                 ) { [weak self] progress in
                                     try await targetClient.upload(item.fileURL, to: itemRemote, overwrite: true, progress: progress)
                                     await MainActor.run {
+                                        self?.directoryCache.invalidateSubtree(profileID: profile.id, prefix: remoteDir)
                                         if self?.connectedProfile?.id == profile.id {
-                                            self?.refreshRemote()
+                                            self?.scheduleRemoteRefresh()
                                         }
                                     }
                                 }
@@ -2226,8 +2465,9 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                 ) { [weak self] progress in
                     try await targetClient.upload(url, to: targetRemote, overwrite: true, progress: progress)
                     await MainActor.run {
+                        self?.directoryCache.invalidate(profileID: profile.id, path: RemotePath.parent(targetRemote))
                         if self?.connectedProfile?.id == profile.id {
-                            self?.refreshRemote()
+                            self?.scheduleRemoteRefresh()
                         }
                         self?.flashNotice(L10n.tr("闪电上传完成：\(name)", "Droplet upload completed: \(name)"))
                     }
@@ -2378,6 +2618,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
             summaryText: initialSummary
         )
 
+        let syncRemoteRoot = remotePath
         rulesAndTranscriptStore.appendTranscript(
             for: client.profile,
             category: .sync,
@@ -2392,21 +2633,22 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                 if item.actionType == .upload, let remotePath = item.remotePath {
                     do {
                         try await client.mkdirRecursive(remotePath)
-                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, transferredDelta: 1)
+                        self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: syncRemoteRoot)
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, transferredDelta: 1)
                     } catch {
-                        self.error = error.localizedDescription
-                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
+                        self.presentError(error, protocolKind: client.profile.protocolKind)
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, failedDelta: 1)
                     }
                 } else if item.actionType == .download, let localURL = item.localURL {
                     do {
                         try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
-                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, transferredDelta: 1)
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, transferredDelta: 1)
                     } catch {
-                        self.error = error.localizedDescription
-                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
+                        self.presentError(error)
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, failedDelta: 1)
                     }
                 } else {
-                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, skippedDelta: 1)
                 }
             }
 
@@ -2418,7 +2660,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                 switch item.actionType {
                 case .upload:
                     guard let localURL = item.localURL, let remotePath = item.remotePath else {
-                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, skippedDelta: 1)
                         continue
                     }
                     let parent = RemotePath.parent(remotePath)
@@ -2434,11 +2676,12 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                             Task { @MainActor [weak self] in
                                 guard let self else { return }
                                 if state == .completed {
-                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, transferredDelta: 1)
+                                    self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: syncRemoteRoot)
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, transferredDelta: 1)
                                 } else if state == .cancelled {
-                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, skippedDelta: 1)
                                 } else {
-                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, failedDelta: 1)
                                 }
                             }
                         }
@@ -2446,7 +2689,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
 
                 case .download:
                     guard let localURL = item.localURL, let remotePath = item.remotePath else {
-                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, skippedDelta: 1)
                         continue
                     }
                     try? FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -2461,11 +2704,11 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                             Task { @MainActor [weak self] in
                                 guard let self else { return }
                                 if state == .completed {
-                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, transferredDelta: 1)
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, transferredDelta: 1)
                                 } else if state == .cancelled {
-                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, skippedDelta: 1)
                                 } else {
-                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
+                                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, failedDelta: 1)
                                 }
                             }
                         }
@@ -2475,18 +2718,19 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                     if plan.deleteOrphans, let remotePath = item.remotePath {
                         do {
                             try await client.remove(remotePath, directory: item.isDirectory)
+                            self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: syncRemoteRoot)
                             rulesAndTranscriptStore.appendTranscript(
                                 for: client.profile,
                                 category: .sync,
                                 message: "Sync deleted remote: \(remotePath)"
                             )
-                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, deletedDelta: 1)
+                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, deletedDelta: 1)
                         } catch {
-                            self.error = error.localizedDescription
-                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
+                            self.presentError(error, protocolKind: client.profile.protocolKind)
+                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, failedDelta: 1)
                         }
                     } else {
-                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, skippedDelta: 1)
                     }
 
                 case .deleteLocal:
@@ -2498,17 +2742,17 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                                 category: .sync,
                                 message: "Sync deleted local: \(item.relativePath)"
                             )
-                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, deletedDelta: 1)
+                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, deletedDelta: 1)
                         } catch {
-                            self.error = error.localizedDescription
-                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, failedDelta: 1)
+                            self.presentError(error)
+                            self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, failedDelta: 1)
                         }
                     } else {
-                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                        self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, skippedDelta: 1)
                     }
 
                 case .skipIdentical:
-                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, path: item.relativePath, skippedDelta: 1)
+                    self.recordSyncExecutionStep(plan: plan, profile: client.profile, remoteRoot: syncRemoteRoot, path: item.relativePath, skippedDelta: 1)
                 }
             }
         }
@@ -2517,6 +2761,7 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
     private func recordSyncExecutionStep(
         plan: SyncPlan,
         profile: ServerProfile,
+        remoteRoot: String,
         path: String,
         transferredDelta: Int = 0,
         deletedDelta: Int = 0,
@@ -2537,14 +2782,15 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
         )
         if progress.completedItems >= progress.totalItems {
             progress.isFinished = true
+            directoryCache.invalidateSubtree(profileID: profile.id, prefix: remoteRoot)
             rulesAndTranscriptStore.appendTranscript(
                 for: profile,
                 category: .sync,
                 message: "Sync completed: \(progress.summaryText)"
             )
             flashNotice(progress.summaryText)
-            refreshLocal()
-            refreshRemote()
+            scheduleLocalRefresh()
+            scheduleRemoteRefresh()
         }
         syncExecutionProgress = progress
     }
@@ -2620,7 +2866,10 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                     defer { try? FileManager.default.removeItem(at: tempZip) }
                     let activeClient = await MainActor.run { self?.client ?? client }
                     try await activeClient.upload(tempZip, to: targetRemote, overwrite: true, progress: progress)
-                    await MainActor.run { self?.refreshRemote() }
+                    await MainActor.run {
+                        self?.directoryCache.invalidate(profileID: activeClient.profile.id, path: RemotePath.parent(targetRemote))
+                        self?.scheduleRemoteRefresh()
+                    }
                 }
             } catch {
                 try? FileManager.default.removeItem(at: tempZip)
@@ -2744,11 +2993,16 @@ public enum DefaultConflictPreference: String, CaseIterable, Identifiable, Senda
                             throw TransferError.conflict(entry.name)
                         }
                         try await client.rename(entry.path, to: targetPath)
+                        self.directoryCache.invalidate(profileID: client.profile.id, path: RemotePath.parent(entry.path))
+                        if entry.isDirectory {
+                            self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: entry.path)
+                        }
                     }
+                    self.directoryCache.invalidate(profileID: client.profile.id, path: normalizedDest)
                     self.flashNotice(L10n.tr("已移动 \(entries.count) 项至 \(normalizedDest)", "Moved \(entries.count) item(s) to \(normalizedDest)"))
                     self.refreshPane(role: role, layout: layout)
                 } catch {
-                    self.error = error.localizedDescription
+                    self.presentError(error, protocolKind: client.profile.protocolKind)
                 }
             }
         }

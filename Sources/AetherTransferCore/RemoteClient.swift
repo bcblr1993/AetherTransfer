@@ -8,14 +8,45 @@ public struct TransferProgress: Sendable {
 }
 
 private final class RequestBox: @unchecked Sendable {
-    let pointer: OpaquePointer
+    private let lock = NSLock()
+    private var pointer: OpaquePointer?
     let callback: @Sendable (TransferProgress) -> Void
+
     init(pointer: OpaquePointer, callback: @escaping @Sendable (TransferProgress) -> Void) {
         self.pointer = pointer
         self.callback = callback
     }
-    deinit { at_destroy(pointer) }
-    func cancel() { at_cancel(pointer) }
+
+    func withPointer<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+        lock.lock()
+        let ptr = pointer
+        lock.unlock()
+        guard let ptr else { throw CancellationError() }
+        return try body(ptr)
+    }
+
+    func cancel() {
+        lock.lock()
+        let ptr = pointer
+        lock.unlock()
+        if let ptr {
+            at_cancel(ptr)
+        }
+    }
+
+    func destroy() {
+        lock.lock()
+        let ptr = pointer
+        pointer = nil
+        lock.unlock()
+        if let ptr {
+            at_destroy(ptr)
+        }
+    }
+
+    deinit {
+        destroy()
+    }
 }
 
 public struct RemoteClient: RemoteTransport, Sendable {
@@ -256,12 +287,23 @@ public struct RemoteClient: RemoteTransport, Sendable {
         resolvedProxy: (config: NetworkProxyConfig, password: String)? = nil,
         useEPSV: Bool = true
     ) throws -> OpaquePointer {
+        let proxySettings = resolvedProxy ?? resolvedProxySettings()
+        let poolKey = ConnectionSessionPool.poolKey(
+            for: profile,
+            credentials: credentials,
+            proxyConfig: proxySettings.config,
+            proxyPassword: proxySettings.password
+        )
         let url = try profile.url(path: path, directory: directory)
-        let request = url.withCString { url in profile.username.withCString { user in credentials.password.withCString { password in
-            profile.privateKeyPath.withCString { key in credentials.passphrase.withCString { passphrase in
-                (profile.trustedHostKey ?? "").withCString { fingerprint in at_create(url, user, password, key, passphrase, fingerprint) }
-            }}
-        }}}
+        let request = poolKey.withCString { poolKeyPtr in
+            url.withCString { url in profile.username.withCString { user in credentials.password.withCString { password in
+                profile.privateKeyPath.withCString { key in credentials.passphrase.withCString { passphrase in
+                    (profile.trustedHostKey ?? "").withCString { fingerprint in
+                        at_create_pooled(poolKeyPtr, url, user, password, key, passphrase, fingerprint)
+                    }
+                }}
+            }}}
+        }
         guard let request else { throw TransferError.remote(L10n.tr("无法创建传输连接。", "Unable to create transfer connection.")) }
         if profile.protocolKind == .sftp && profile.useSSHAgent {
             _ = at_set_ssh_agent(request, 1)
@@ -319,7 +361,6 @@ public struct RemoteClient: RemoteTransport, Sendable {
                 throw TransferError.remote("无法设置传输窗口。")
             }
         }
-        let proxySettings = resolvedProxy ?? resolvedProxySettings()
         try Self.applyProxyOptions(to: request, config: proxySettings.config, password: proxySettings.password)
         return request
     }
@@ -380,23 +421,26 @@ public struct RemoteClient: RemoteTransport, Sendable {
             useEPSV: useEPSV
         )
         let box = RequestBox(pointer: request, callback: progress)
-        let outcome = await withTaskCancellationHandler {
-            await Task.detached { () -> (code: Int32, output: String, fileTime: Int64, hostKey: String, rawError: String) in
+        let outcome = try await withTaskCancellationHandler {
+            try await Task.detached { () -> (code: Int32, output: String, fileTime: Int64, hostKey: String, rawError: String) in
                 let context = Unmanaged.passUnretained(box).toOpaque()
-                let code = local.withCString { local in commands.withCString { commands in
-                    at_perform(box.pointer, mode, local, commands, { context, completed, total in
-                        guard let context else { return }
-                        Unmanaged<RequestBox>.fromOpaque(context).takeUnretainedValue().callback(
-                            TransferProgress(completed: completed, total: total))
-                    }, context)
-                }}
-                let key = String(cString: at_host_key(box.pointer))
-                let rawError = String(cString: at_error(box.pointer))
-                let output = String(cString: at_result(box.pointer))
-                let fileTime = at_file_time(box.pointer)
-                return (code: code, output: output, fileTime: fileTime, hostKey: key, rawError: rawError)
+                return try box.withPointer { ptr in
+                    let code = local.withCString { local in commands.withCString { commands in
+                        at_perform(ptr, mode, local, commands, { context, completed, total in
+                            guard let context else { return }
+                            Unmanaged<RequestBox>.fromOpaque(context).takeUnretainedValue().callback(
+                                TransferProgress(completed: completed, total: total))
+                        }, context)
+                    }}
+                    let key = String(cString: at_host_key(ptr))
+                    let rawError = String(cString: at_error(ptr))
+                    let output = String(cString: at_result(ptr))
+                    let fileTime = at_file_time(ptr)
+                    return (code: code, output: output, fileTime: fileTime, hostKey: key, rawError: rawError)
+                }
             }.value
         } onCancel: { box.cancel() }
+        box.destroy()
 
         if outcome.code == 42 { throw CancellationError() }
         try Task.checkCancellation()
@@ -809,40 +853,43 @@ public struct RemoteClient: RemoteTransport, Sendable {
             resolvedProxy: resolvedProxy
         )
         let box = RequestBox(pointer: request, callback: { _ in })
+        defer { box.destroy() }
         return try await withTaskCancellationHandler {
             try await Task.detached {
                 try Task.checkCancellation()
-                let code = validatedCommand.withCString { cmdPtr in
-                    at_perform_raw(box.pointer, cmdPtr)
-                }
-                if code == 42 { throw CancellationError() }
-
-                let rawOutput = String(cString: at_result(box.pointer))
-                let rawError = String(cString: at_error(box.pointer))
-
-                if code != 0 {
-                    let key = String(cString: at_host_key(box.pointer))
-                    if !key.isEmpty && key != profile.trustedHostKey {
-                        throw TransferError.hostKeyRequired(key: key, changed: profile.trustedHostKey != nil)
+                return try box.withPointer { ptr in
+                    let code = validatedCommand.withCString { cmdPtr in
+                        at_perform_raw(ptr, cmdPtr)
                     }
-                    // CURLE_QUOTE_ERROR (21): server responded with an error reply to the quote command.
-                    if code == 21 {
-                        let combined = rawOutput.isEmpty ? rawError : rawOutput
-                        return RawCommandResult(
-                            command: sanitizedCommand,
-                            output: Self.sanitizeErrorMessage(combined, proxyPassword: proxySecret),
-                            succeeded: false
-                        )
-                    }
-                    throw TransferError.remote(Self.sanitizeErrorMessage(rawError, proxyPassword: proxySecret))
-                }
+                    if code == 42 { throw CancellationError() }
 
-                let outputText = rawOutput.isEmpty ? rawError : rawOutput
-                return RawCommandResult(
-                    command: sanitizedCommand,
-                    output: Self.sanitizeErrorMessage(outputText, proxyPassword: proxySecret),
-                    succeeded: true
-                )
+                    let rawOutput = String(cString: at_result(ptr))
+                    let rawError = String(cString: at_error(ptr))
+
+                    if code != 0 {
+                        let key = String(cString: at_host_key(ptr))
+                        if !key.isEmpty && key != profile.trustedHostKey {
+                            throw TransferError.hostKeyRequired(key: key, changed: profile.trustedHostKey != nil)
+                        }
+                        // CURLE_QUOTE_ERROR (21): server responded with an error reply to the quote command.
+                        if code == 21 {
+                            let combined = rawOutput.isEmpty ? rawError : rawOutput
+                            return RawCommandResult(
+                                command: sanitizedCommand,
+                                output: Self.sanitizeErrorMessage(combined, proxyPassword: proxySecret),
+                                succeeded: false
+                            )
+                        }
+                        throw TransferError.remote(Self.sanitizeErrorMessage(rawError, proxyPassword: proxySecret))
+                    }
+
+                    let outputText = rawOutput.isEmpty ? rawError : rawOutput
+                    return RawCommandResult(
+                        command: sanitizedCommand,
+                        output: Self.sanitizeErrorMessage(outputText, proxyPassword: proxySecret),
+                        succeeded: true
+                    )
+                }
             }.value
         } onCancel: {
             box.cancel()

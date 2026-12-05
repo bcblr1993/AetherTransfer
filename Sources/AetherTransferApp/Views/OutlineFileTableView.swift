@@ -169,6 +169,8 @@ struct OutlineFileTableView: NSViewRepresentable {
     let onSortChange: (FileSortField) -> Void
     let onFocusPane: () -> Void
     let onActivate: (FileEntry) -> Void
+    let onInlineRename: ((FileEntry, String) -> Void)?
+    let onGoParent: (() -> Void)?
     let loadChildren: @Sendable (FileEntry) async throws -> [FileEntry]
     let makeDragProvider: (FileEntry) -> NSItemProvider
     let onDropURLs: ([URL], String?) -> Bool
@@ -193,6 +195,8 @@ struct OutlineFileTableView: NSViewRepresentable {
         onSortChange: @escaping (FileSortField) -> Void,
         onFocusPane: @escaping () -> Void,
         onActivate: @escaping (FileEntry) -> Void,
+        onInlineRename: ((FileEntry, String) -> Void)? = nil,
+        onGoParent: (() -> Void)? = nil,
         loadChildren: @escaping @Sendable (FileEntry) async throws -> [FileEntry],
         makeDragProvider: @escaping (FileEntry) -> NSItemProvider,
         onDropURLs: @escaping ([URL], String?) -> Bool,
@@ -216,6 +220,8 @@ struct OutlineFileTableView: NSViewRepresentable {
         self.onSortChange = onSortChange
         self.onFocusPane = onFocusPane
         self.onActivate = onActivate
+        self.onInlineRename = onInlineRename
+        self.onGoParent = onGoParent
         self.loadChildren = loadChildren
         self.makeDragProvider = makeDragProvider
         self.onDropURLs = onDropURLs
@@ -277,6 +283,21 @@ struct OutlineFileTableView: NSViewRepresentable {
         outlineView.onActivateSelected = { [weak coordinator] in
             coordinator?.activateCurrentSelection()
         }
+        outlineView.onBeginInlineRename = { [weak coordinator] in
+            coordinator?.beginInlineRename() ?? false
+        }
+        outlineView.isEditingInlineRename = { [weak coordinator] in
+            coordinator?.isEditingInlineRename ?? false
+        }
+        outlineView.onGoParent = { [weak coordinator] in
+            coordinator?.parent.onGoParent?()
+        }
+        outlineView.onTypeAhead = { [weak coordinator] chars in
+            coordinator?.handleTypeAhead(chars)
+        }
+        outlineView.onResetTypeAhead = { [weak coordinator] in
+            coordinator?.resetTypeAhead()
+        }
         outlineView.onDeleteSelected = { [weak coordinator] in
             coordinator?.deleteCurrentSelection()
         }
@@ -326,6 +347,11 @@ fileprivate final class AetherOutlineView: NSOutlineView {
     var onFocusPane: (() -> Void)?
     var onQuickLook: (() -> Void)?
     var onActivateSelected: (() -> Void)?
+    var onBeginInlineRename: (() -> Bool)?
+    var isEditingInlineRename: (() -> Bool)?
+    var onGoParent: (() -> Void)?
+    var onTypeAhead: ((String) -> Void)?
+    var onResetTypeAhead: (() -> Void)?
     var onDeleteSelected: (() -> Void)?
     var onBuildMenu: ((Int) -> NSMenu?)?
 
@@ -347,21 +373,75 @@ fileprivate final class AetherOutlineView: NSOutlineView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if isEditingInlineRename?() == true || currentEditor() != nil {
+            super.keyDown(with: event)
+            return
+        }
+
+        let relevantModifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+        if relevantModifiers == .command && event.keyCode == 125 {
+            onResetTypeAhead?()
+            onActivateSelected?()
+            return
+        }
+        if relevantModifiers == .command && event.keyCode == 126 {
+            onResetTypeAhead?()
+            onGoParent?()
+            return
+        }
+
         if let chars = event.charactersIgnoringModifiers, !chars.isEmpty {
-            if event.keyCode == 49 || chars == " " {
+            if relevantModifiers.isEmpty && (event.keyCode == 49 || chars == " ") {
+                onResetTypeAhead?()
                 onQuickLook?()
                 return
             }
-            if event.keyCode == 36 || event.keyCode == 76 {
+            if relevantModifiers.isEmpty && (event.keyCode == 36 || event.keyCode == 76) {
+                onResetTypeAhead?()
+                if selectedRowIndexes.count == 1, onBeginInlineRename?() == true {
+                    return
+                }
                 onActivateSelected?()
                 return
             }
-            if event.keyCode == 51 || event.keyCode == 117 || chars == "\u{7f}" {
+            if (relevantModifiers.isEmpty || relevantModifiers == .command) &&
+                (event.keyCode == 51 || event.keyCode == 117 || chars == "\u{7f}") {
+                onResetTypeAhead?()
                 onDeleteSelected?()
                 return
             }
         }
+
+        if event.keyCode == 123 || event.keyCode == 124 || event.keyCode == 125 || event.keyCode == 126 {
+            onResetTypeAhead?()
+            super.keyDown(with: event)
+            return
+        }
+
+        if !relevantModifiers.contains(.command),
+           !relevantModifiers.contains(.control),
+           !relevantModifiers.contains(.option),
+           let chars = event.characters,
+           Self.isPrintableTypeAhead(chars) {
+            onTypeAhead?(chars)
+            return
+        }
+
         super.keyDown(with: event)
+    }
+
+    private static func isPrintableTypeAhead(_ chars: String) -> Bool {
+        guard !chars.isEmpty else { return false }
+        for scalar in chars.unicodeScalars {
+            if CharacterSet.controlCharacters.contains(scalar) {
+                return false
+            }
+            if (0xF700...0xF8FF).contains(scalar.value) {
+                return false
+            }
+        }
+        return chars != " "
     }
 }
 
@@ -434,6 +514,7 @@ private final class OutlineNameCellView: NSTableCellView {
     let tagDotsView = FinderTagDotsNSView()
     let spinner = NSProgressIndicator()
     var representedPath: String?
+    private var editingTrailingConstraint: NSLayoutConstraint?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -443,6 +524,12 @@ private final class OutlineNameCellView: NSTableCellView {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         setupViews()
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        setInlineEditing(false)
+        nameLabel.delegate = nil
     }
 
     private func setupViews() {
@@ -476,6 +563,10 @@ private final class OutlineNameCellView: NSTableCellView {
         self.imageView = iconView
         self.textField = nameLabel
 
+        let editTrailing = nameLabel.trailingAnchor.constraint(equalTo: tagDotsView.leadingAnchor, constant: -4)
+        editTrailing.isActive = false
+        self.editingTrailingConstraint = editTrailing
+
         NSLayoutConstraint.activate([
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -501,7 +592,23 @@ private final class OutlineNameCellView: NSTableCellView {
         ])
     }
 
+    func setInlineEditing(_ editing: Bool) {
+        editingTrailingConstraint?.isActive = editing
+        nameLabel.isEditable = editing
+        nameLabel.isSelectable = editing
+        nameLabel.isBezeled = editing
+        nameLabel.drawsBackground = editing
+        if editing {
+            nameLabel.bezelStyle = .roundedBezel
+            nameLabel.lineBreakMode = .byClipping
+        } else {
+            nameLabel.lineBreakMode = .byTruncatingMiddle
+        }
+    }
+
     func configure(with node: OutlineFileNode, icon: NSImage, finderTags: [FinderTagOption]) {
+        setInlineEditing(false)
+        nameLabel.delegate = nil
         representedPath = node.entry.path
         iconView.image = icon
         symlinkBadgeView.isHidden = !node.entry.isSymbolicLink
@@ -627,7 +734,7 @@ private struct UncheckedSendableBox<Value>: @unchecked Sendable {
 
 extension OutlineFileTableView {
     @MainActor
-    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSFilePromiseProviderDelegate {
+    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSFilePromiseProviderDelegate, NSTextFieldDelegate {
         var parent: OutlineFileTableView
         fileprivate weak var outlineView: AetherOutlineView?
 
@@ -635,6 +742,17 @@ extension OutlineFileTableView {
         private var nodesByPath: [String: OutlineFileNode] = [:]
         private var expandedPaths: Set<String> = []
         private var inFlightLoads: [String: Task<Void, Never>] = [:]
+
+        private var inlineRenamingEntry: FileEntry?
+        private weak var inlineRenamingTextField: NSTextField?
+        private let typeAheadMatcher = TypeAheadMatcher(timeout: 1.0)
+        private var typeAheadAnchorIndex: Int?
+        private var lastTypeAheadTime: Date?
+        private var isApplyingTypeAheadSelection = false
+
+        var isEditingInlineRename: Bool {
+            inlineRenamingEntry != nil
+        }
 
         private var lastRootPath: String = ""
         private var lastEntriesSignature: [EntrySnapshot] = []
@@ -787,6 +905,8 @@ extension OutlineFileTableView {
             syncSortDescriptors()
 
             if rootChanged {
+                cancelInlineRename()
+                resetTypeAhead()
                 resetAllStateForNewRoot()
                 lastRootPath = view.rootPath
                 lastEntriesSignature = newSnapshots
@@ -804,6 +924,10 @@ extension OutlineFileTableView {
                 if columnsChanged, let ov = outlineView, ov.bounds.width > 0 {
                     ov.sizeToFit()
                 }
+                return
+            }
+
+            if inlineRenamingEntry != nil {
                 return
             }
 
@@ -1123,6 +1247,157 @@ extension OutlineFileTableView {
             let entries = selectedEntries()
             guard !entries.isEmpty else { return }
             parent.callbacks.onDelete?(entries)
+        }
+
+        // MARK: - Inline Rename & Type-Ahead Quick Jump
+
+        @discardableResult
+        func beginInlineRename() -> Bool {
+            guard parent.onInlineRename != nil,
+                  inlineRenamingEntry == nil,
+                  let outlineView,
+                  outlineView.selectedRowIndexes.count == 1,
+                  let row = outlineView.selectedRowIndexes.first,
+                  row >= 0,
+                  let node = outlineView.item(atRow: row) as? OutlineFileNode else {
+                return false
+            }
+
+            outlineView.scrollRowToVisible(row)
+            let nameColumnIndex = outlineView.column(withIdentifier: OutlineColumnID.name)
+            guard nameColumnIndex >= 0,
+                  let cell = outlineView.view(atColumn: nameColumnIndex, row: row, makeIfNecessary: false) as? OutlineNameCellView else {
+                return false
+            }
+
+            inlineRenamingEntry = node.entry
+            inlineRenamingTextField = cell.nameLabel
+            cell.setInlineEditing(true)
+            cell.nameLabel.stringValue = node.entry.name
+            cell.nameLabel.delegate = self
+
+            outlineView.window?.makeFirstResponder(cell.nameLabel)
+            let stemRange = InlineRenameHelper.editableStemRange(for: node.entry.name, isDirectory: node.entry.isDirectory)
+            if let editor = cell.nameLabel.currentEditor() {
+                editor.selectedRange = stemRange
+            } else {
+                DispatchQueue.main.async { [weak field = cell.nameLabel] in
+                    field?.currentEditor()?.selectedRange = stemRange
+                }
+            }
+            return true
+        }
+
+        func cancelInlineRename() {
+            guard let entry = inlineRenamingEntry else { return }
+            inlineRenamingEntry = nil
+            let field = inlineRenamingTextField
+            inlineRenamingTextField = nil
+            if let field {
+                if let cell = field.superview as? OutlineNameCellView {
+                    cell.setInlineEditing(false)
+                } else {
+                    field.isEditable = false
+                    field.isSelectable = false
+                    field.isBezeled = false
+                    field.drawsBackground = false
+                }
+                field.delegate = nil
+                field.stringValue = entry.name
+            }
+            if let outlineView {
+                outlineView.window?.makeFirstResponder(outlineView)
+            }
+        }
+
+        private func commitInlineRename(proposedName: String) {
+            guard let entry = inlineRenamingEntry else { return }
+            inlineRenamingEntry = nil
+            let field = inlineRenamingTextField
+            inlineRenamingTextField = nil
+
+            let validated = InlineRenameHelper.validateRenamedName(proposedName, original: entry.name)
+            if let field {
+                if let cell = field.superview as? OutlineNameCellView {
+                    cell.setInlineEditing(false)
+                } else {
+                    field.isEditable = false
+                    field.isSelectable = false
+                    field.isBezeled = false
+                    field.drawsBackground = false
+                }
+                field.delegate = nil
+                field.stringValue = validated ?? entry.name
+            }
+            if let outlineView {
+                outlineView.window?.makeFirstResponder(outlineView)
+            }
+            if let validated {
+                parent.onInlineRename?(entry, validated)
+            }
+        }
+
+        nonisolated func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            let textViewBox = UncheckedSendableBox(value: textView)
+            return MainActor.assumeIsolated {
+                guard inlineRenamingEntry != nil else { return false }
+                if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                    cancelInlineRename()
+                    return true
+                }
+                if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                    commitInlineRename(proposedName: textViewBox.value.string)
+                    return true
+                }
+                return false
+            }
+        }
+
+        nonisolated func controlTextDidEndEditing(_ obj: Notification) {
+            let noteBox = UncheckedSendableBox(value: obj)
+            MainActor.assumeIsolated {
+                guard inlineRenamingEntry != nil else { return }
+                let movement = (noteBox.value.userInfo?["NSTextMovement"] as? Int)
+                    .flatMap(NSTextMovement.init(rawValue:))
+                if movement == .cancel {
+                    cancelInlineRename()
+                } else {
+                    let proposed = inlineRenamingTextField?.stringValue ?? ""
+                    commitInlineRename(proposedName: proposed)
+                }
+            }
+        }
+
+        func resetTypeAhead() {
+            typeAheadMatcher.reset()
+            typeAheadAnchorIndex = nil
+            lastTypeAheadTime = nil
+        }
+
+        func handleTypeAhead(_ input: String) {
+            guard let outlineView, inlineRenamingEntry == nil else { return }
+            let now = Date()
+            if typeAheadMatcher.currentBuffer.isEmpty ||
+                lastTypeAheadTime.map({ now.timeIntervalSince($0) >= typeAheadMatcher.timeout }) ?? true {
+                typeAheadAnchorIndex = outlineView.selectedRow >= 0 ? outlineView.selectedRow : nil
+            }
+            lastTypeAheadTime = now
+
+            let visibleEntries: [FileEntry] = (0..<outlineView.numberOfRows).compactMap { row in
+                (outlineView.item(atRow: row) as? OutlineFileNode)?.entry
+            }
+            guard let matchedRow = typeAheadMatcher.matchIndex(
+                forInput: input,
+                in: visibleEntries,
+                currentSelectionIndex: typeAheadAnchorIndex
+            ) else {
+                return
+            }
+
+            isApplyingTypeAheadSelection = true
+            outlineView.selectRowIndexes(IndexSet(integer: matchedRow), byExtendingSelection: false)
+            isApplyingTypeAheadSelection = false
+            outlineView.scrollRowToVisible(matchedRow)
         }
 
         private func selectedEntries() -> [FileEntry] {
@@ -1851,6 +2126,9 @@ extension OutlineFileTableView {
         nonisolated func outlineViewSelectionDidChange(_ notification: Notification) {
             MainActor.assumeIsolated {
                 guard !isProgrammaticUpdate, let outlineView else { return }
+                if !isApplyingTypeAheadSelection {
+                    resetTypeAhead()
+                }
                 parent.onFocusPane()
                 let nextIDs = currentSelectedIDs(in: outlineView)
                 if parent.selection != nextIDs {

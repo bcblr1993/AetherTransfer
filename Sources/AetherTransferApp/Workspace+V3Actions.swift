@@ -622,14 +622,12 @@ extension Workspace {
                         try encodedData.write(to: tempFile, options: .atomic)
                     }.value
                     try await client.upload(tempFile, to: ctx.path, overwrite: true)
-                    self.refreshRemote()
+                    self.directoryCache.invalidate(profileID: client.profile.id, path: RemotePath.parent(ctx.path))
+                    self.scheduleRemoteRefresh()
                     self.editingFile = nil
                     self.flashNotice(L10n.tr("已使用 \(encoding.localizedTitle) 保存远程文件", "Saved remote file (\(encoding.localizedTitle))"))
                 } catch {
-                    self.error = L10n.tr(
-                        "保存远程文件失败：\(error.localizedDescription)",
-                        "Failed to save remote file: \(error.localizedDescription)"
-                    )
+                    self.presentError(error, protocolKind: client.profile.protocolKind)
                     ctx.isSaving = false
                     self.editingFile = ctx
                 }

@@ -1,5 +1,5 @@
 name: AetherTransfer
-version: "0.8.0"
+version: "1.0.0"
 order: 9
 repo: https://github.com/bcblr1993/AetherTransfer
 icon: ./media/icon.png
@@ -23,8 +23,8 @@ cardStats:
   - value: "本机 / Local"
     label: { zh: Keychain 凭据 · 脱敏日志 · 无追踪, en: "Keychain · Redacted Logs · No Tracking" }
 notice:
-  zh: "0.8.0 完成 Transmit 5 严格对齐：文件规则新增种类（Kind）、KB/MB/GB 单位、相对时间谓词与内联规则测试器；目录同步新增预览筛选胶囊、SyncSafetyAdvisor 安全守卫与实时汇总；SSH 密钥管理器支持 0o600 私钥导入、SHA-256 指纹与删除；支持自定义服务器文件夹、清除历史、JSON/加密保险箱导出、快速连接协议记忆与多选复制路径（⇧⌘C）/ URL（⌃⌘C）。"
-  en: "Version 0.8.0 completes strict Transmit 5 parity: File Rules Kind predicate, KB/MB/GB size units, relative date rules, and inline Rule Tester; Synchronize preview filter pills, SyncSafetyAdvisor safety guards, and live progress/summary; SSH Key Manager private key import (0o600), SHA-256 fingerprints, copy public/private key, and delete; custom server folders, Clear History, JSON vs .aethersync export, Quick Connect protocol memory, and multi-select Copy Path (⇧⌘C) / Copy URL (⌃⌘C)."
+  zh: "1.0.0 旗舰正式版发布：采用全新 Option A 3D 航空货运箱 1024px 1:1 图标；新增持久化线程安全 libcurl 会话池（ATSessionPool + ConnectionSessionPool）、有界 LRU 目录缓存（DirectoryListingCache）与合并刷新调度、Finder/Transmit 风格内联重命名（Return 预选主干）与 Type-Ahead 快速跳转，以及 TransferErrorDiagnostics 脱敏双语根因诊断提示。"
+  en: "Version 1.0.0 Flagship Release: adopts the Option A 3D Air-Freight Transit Case 1024px 1:1 cutout icon; adds a persistent thread-safe libcurl session pool (ATSessionPool + ConnectionSessionPool), bounded LRU DirectoryListingCache with coalesced refresh scheduling, Finder/Transmit-style Inline Rename (stem pre-selection on Return) and Type-Ahead quick jump, and TransferErrorDiagnostics redacted bilingual root-cause hints."
 hero:
   eyebrow: { zh: 文件传输 · 原生 Mac, en: File transfer · Native Mac }
   title: { zh: "文件两端，\n尽在掌握。", en: "Two sides.\nOne clear workspace." }
@@ -47,13 +47,13 @@ features:
     - kicker: { zh: "浏览与视图", en: "Browse & Views" }
       title: { zh: "多窗口双栏、NSOutlineView 树形浏览与递归搜索", en: "Multi-window panes, NSOutlineView tree, and recursive search" }
       body:
-        zh: 移除常驻侧边栏，支持独立多窗口工作区（⌘N / 标签页移至新窗口）与启动行为设置；采用 38pt 统一标题栏标签页与 Places 快捷栏（⌥⌘P 一键收藏文件夹），提供原生 NSOutlineView 三列树形列表（访达标签圆点、打开方式、原生共享、浏览器预览 ⌥⌘B、多选复制路径 ⇧⌘C 与复制 URL ⌃⌘C）、级联 Miller 分栏、缩略图网格与画廊预览及本地/远程递归文件搜索（⇧⌘F）。高密度 Server Outline 集成自定义服务器文件夹管理、清除历史、纯 JSON/加密保险箱导出选择、快速连接协议记忆、颜色标签、服务器副本、密码明文切换、右键复制连接信息、文件夹关联、Bonjour 局域网发现、非秘密连接历史与多客户端书签导入。
-        en: Drops the permanent sidebar for multi-window workspaces (⌘N / Move Tab to New Window), customizable Startup Behavior, a 38pt unified titlebar tab strip, and a compact Places bar (⌥⌘P Add to Places), pairing a native NSOutlineView 3-column tree (Finder Tags, Open With, Share…, Preview in Browser ⌥⌘B, multi-select Copy Path ⇧⌘C & Copy URL ⌃⌘C) with Miller Columns, Thumbnail Grid, Gallery Split views, and local/remote Recursive Search (⇧⌘F). The Server Outline adds custom folder management, Clear History, JSON vs encrypted .aethersync export, Quick Connect last-protocol memory, color tags, Duplicate Server, password reveal toggles, right-click Copy Connection Info, Folder Linking, Bonjour LAN discovery, secret-free Connection History, and multi-client bookmark importers.
+        zh: 移除常驻侧边栏，支持独立多窗口工作区（⌘N / 标签页移至新窗口）与启动行为设置；采用 38pt 统一标题栏标签页与 Places 快捷栏（⌥⌘P 一键收藏文件夹），提供原生 NSOutlineView 三列树形列表（Return 内联重命名并预选文件名主干、Type-Ahead 键入快速跳转、访达标签圆点、打开方式、原生共享、浏览器预览 ⌥⌘B、多选复制路径 ⇧⌘C 与复制 URL ⌃⌘C）、级联 Miller 分栏、缩略图网格与画廊预览、有界 LRU 目录列表缓存与合并刷新调度，以及本地/远程递归文件搜索（⇧⌘F）。高密度 Server Outline 集成自定义服务器文件夹管理、清除历史、纯 JSON/加密保险箱导出选择、快速连接协议记忆、颜色标签、服务器副本、密码明文切换、右键复制连接信息、文件夹关联、Bonjour 局域网发现、非秘密连接历史与多客户端书签导入。
+        en: Drops the permanent sidebar for multi-window workspaces (⌘N / Move Tab to New Window), customizable Startup Behavior, a 38pt unified titlebar tab strip, and a compact Places bar (⌥⌘P Add to Places), pairing a native NSOutlineView 3-column tree (Return-to-rename with stem pre-selection, Type-Ahead quick jump, Finder Tags, Open With, Share…, Preview in Browser ⌥⌘B, multi-select Copy Path ⇧⌘C & Copy URL ⌃⌘C) with Miller Columns, Thumbnail Grid, Gallery Split views, a bounded LRU DirectoryListingCache with coalesced refresh scheduling, and local/remote Recursive Search (⇧⌘F). The Server Outline adds custom folder management, Clear History, JSON vs encrypted .aethersync export, Quick Connect last-protocol memory, color tags, Duplicate Server, password reveal toggles, right-click Copy Connection Info, Folder Linking, Bonjour LAN discovery, secret-free Connection History, and multi-client bookmark importers.
     - kicker: { zh: "传输与日志", en: "Transfer & Log" }
       title: { zh: "Transfers 弹出面板、2×2 冲突矩阵与网络代理", en: "Transfers popover, 2×2 conflict matrix, and network proxy" }
       body:
-        zh: 标题栏 ⇅ 按钮实时呈现进度环与活跃计数，点击展开 Transfers 弹出面板或分离为独立窗口，支持 24pt 活动栏与分栏状态栏；上传/下载文件与文件夹可独立设置替换、Resume 续传、Merge 合并与出错继续策略，并支持忽略跳过规则直接传输、全局 HTTP/HTTPS/SOCKS 代理（Keychain 凭据）、TCP Keep-Alive、安全 Zip 解压与脱敏协议日志。
-        en: The titlebar ⇅ button shows a live progress ring opening a Transfers popover or detached window, alongside a toggleable 24pt Activity Bar and split Status Bar; upload/download file and folder conflicts can be configured independently (Replace, Resume, Merge, Continue After Error), with Transfer Without Rules, global HTTP/HTTPS/SOCKS proxy (Keychain auth), TCP Keep-Alive, Zip-Slip-safe extraction, and redacted Transcript logs.
+        zh: 标题栏 ⇅ 按钮实时呈现进度环与活跃计数，点击展开 Transfers 弹出面板或分离为独立窗口，支持 24pt 活动栏与分栏状态栏；底层新增按 SHA-256 隔离键复用连接的持久化线程安全 libcurl 会话池（ATSessionPool + ConnectionSessionPool）与 TransferErrorDiagnostics 脱敏双语根因错误诊断；上传/下载文件与文件夹可独立设置替换、Resume 续传、Merge 合并与出错继续策略，并支持忽略跳过规则直接传输、全局 HTTP/HTTPS/SOCKS 代理（Keychain 凭据）、TCP Keep-Alive、安全 Zip 解压与脱敏协议日志。
+        en: The titlebar ⇅ button shows a live progress ring opening a Transfers popover or detached window, alongside a toggleable 24pt Activity Bar and split Status Bar; backed by a persistent thread-safe libcurl session pool (ATSessionPool + ConnectionSessionPool) with SHA-256 bucket isolation and TransferErrorDiagnostics redacted bilingual root-cause hints. Upload/download file and folder conflicts can be configured independently (Replace, Resume, Merge, Continue After Error), with Transfer Without Rules, global HTTP/HTTPS/SOCKS proxy (Keychain auth), TCP Keep-Alive, Zip-Slip-safe extraction, and redacted Transcript logs.
     - kicker: { zh: 同步与规则, en: Sync & Rules }
       title: { zh: "文件对比、同步安全守卫与高级规则", en: "File compare, sync safety guards, and advanced rules" }
       body:
