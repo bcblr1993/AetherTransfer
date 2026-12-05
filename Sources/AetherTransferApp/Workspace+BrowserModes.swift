@@ -784,6 +784,7 @@ enum BrowserPromptHelper {
 
     func approveSecondRemoteHostKey(workspace: Workspace) {
         guard let challenge = secondRemoteHostChallenge else { return }
+        workspace.drainSessionPool(for: challenge.profile, credentials: secondRemoteCredentials)
         var profile = challenge.profile
         profile.trustedHostKey = challenge.key
         if let index = workspace.profiles.firstIndex(where: { $0.id == profile.id }) {
@@ -794,9 +795,13 @@ enum BrowserPromptHelper {
         connectSecondRemote(profile, credentials: secondRemoteCredentials, workspace: workspace)
     }
 
-    func disconnectSecondRemote() {
+    func disconnectSecondRemote(workspace: Workspace? = nil) {
         secondRemoteTask?.cancel()
         secondRemoteGeneration = UUID()
+        if let previousProfile = secondRemoteProfile {
+            workspace?.directoryCache.invalidateAll(for: previousProfile.id)
+            workspace?.drainSessionPool(for: previousProfile, credentials: secondRemoteCredentials)
+        }
         secondRemoteProfile = nil
         secondRemoteFiles = []
         secondRemoteSelection = []
@@ -804,39 +809,61 @@ enum BrowserPromptHelper {
         millerSelectedEntries.removeValue(forKey: .secondRemote)
         connectingSecondRemote = false
         loadingSecondRemote = false
+        if workspace?.connectedProfile == nil {
+            ConnectionSessionPool.drainAll()
+        }
     }
 
     func navigateSecondRemote(to path: String, workspace: Workspace) {
         secondRemoteHistory.navigateTo(path)
         secondRemotePath = secondRemoteHistory.currentPath
         recordPathVisit(secondRemotePath, remote: true)
-        refreshSecondRemote(workspace: workspace)
+        let hydrated = hydrateSecondRemoteFromCacheIfAvailable(workspace: workspace)
+        refreshSecondRemote(workspace: workspace, showSpinner: !hydrated)
     }
 
-    func refreshSecondRemote(workspace: Workspace) {
+    @discardableResult
+    private func hydrateSecondRemoteFromCacheIfAvailable(workspace: Workspace) -> Bool {
+        guard let profileID = secondRemoteProfile?.id,
+              let cached = workspace.directoryCache.entries(for: profileID, path: secondRemotePath) else {
+            return false
+        }
+        secondRemoteFiles = cached
+        secondRemoteSelection = []
+        loadingSecondRemote = false
+        return true
+    }
+
+    func refreshSecondRemote(workspace: Workspace, showSpinner: Bool = true) {
         guard let client = secondRemoteClient(speedLimit: workspace.speedLimit) else { return }
         secondRemoteTask?.cancel()
         let path = secondRemotePath
         let generation = UUID()
         secondRemoteGeneration = generation
-        loadingSecondRemote = true
+        loadingSecondRemote = showSpinner
         secondRemoteTask = Task {
             do {
                 let files = try await client.list(path)
                 guard generation == secondRemoteGeneration else { return }
+                workspace.directoryCache.store(files, for: client.profile.id, path: path)
                 secondRemoteFiles = files
-                secondRemoteSelection = []
+                if showSpinner {
+                    secondRemoteSelection = []
+                } else {
+                    let validIDs = Set(files.map(\.id))
+                    secondRemoteSelection = secondRemoteSelection.intersection(validIDs)
+                }
             } catch let failure as TransferError {
                 guard generation == secondRemoteGeneration else { return }
                 if case .hostKeyRequired(let key, let changed) = failure, !changed {
                     secondRemoteHostChallenge = Workspace.HostChallenge(key: key, profile: client.profile)
                 } else {
-                    workspace.error = failure.localizedDescription
+                    workspace.presentError(failure, protocolKind: client.profile.protocolKind)
                 }
             } catch is CancellationError {
             } catch {
                 if generation == secondRemoteGeneration {
-                    workspace.error = error.localizedDescription
+                    workspace.presentError(error, protocolKind: client.profile.protocolKind)
                 }
             }
             if generation == secondRemoteGeneration {
@@ -849,14 +876,16 @@ enum BrowserPromptHelper {
     func goBackSecondRemote(workspace: Workspace) {
         if secondRemoteHistory.goBack() {
             secondRemotePath = secondRemoteHistory.currentPath
-            refreshSecondRemote(workspace: workspace)
+            let hydrated = hydrateSecondRemoteFromCacheIfAvailable(workspace: workspace)
+            refreshSecondRemote(workspace: workspace, showSpinner: !hydrated)
         }
     }
 
     func goForwardSecondRemote(workspace: Workspace) {
         if secondRemoteHistory.goForward() {
             secondRemotePath = secondRemoteHistory.currentPath
-            refreshSecondRemote(workspace: workspace)
+            let hydrated = hydrateSecondRemoteFromCacheIfAvailable(workspace: workspace)
+            refreshSecondRemote(workspace: workspace, showSpinner: !hydrated)
         }
     }
 
@@ -889,12 +918,12 @@ enum BrowserPromptHelper {
                     try newContent.write(to: tempFile, atomically: true, encoding: .utf8)
                 }.value
                 try await secondClient.upload(tempFile, to: targetPath, overwrite: true)
+                workspace.directoryCache.invalidate(profileID: secondClient.profile.id, path: RemotePath.parent(targetPath))
                 self?.refreshSecondRemote(workspace: workspace)
                 self?.secondRemoteEditingFile = nil
                 workspace.flashNotice(L10n.tr("已保存远程文件：\(fileName)", "Saved remote file: \(fileName)"))
             } catch {
-                workspace.error = L10n.tr("保存远程文件失败：\(error.localizedDescription)",
-                                          "Failed to save remote file: \(error.localizedDescription)")
+                workspace.presentError(error, protocolKind: secondClient.profile.protocolKind)
                 ctx.isSaving = false
                 self?.secondRemoteEditingFile = ctx
             }
@@ -1108,8 +1137,9 @@ extension Workspace {
                     Task {
                         do {
                             try await activeClient.mkdir(target)
+                            self.directoryCache.invalidate(profileID: activeClient.profile.id, path: directoryOverride)
                             refreshPane(role: role, layout: layout)
-                        } catch { self.error = error.localizedDescription }
+                        } catch { self.presentError(error, protocolKind: activeClient.profile.protocolKind) }
                     }
                 }
             } catch {
@@ -1134,12 +1164,14 @@ extension Workspace {
                 refreshPane(role: .secondLocal, layout: layout)
             case .secondRemote:
                 guard let client = layout.secondRemoteClient(speedLimit: speedLimit) else { return }
-                let target = try RemotePath.join(layout.secondRemotePath, name)
+                let targetDir = layout.secondRemotePath
+                let target = try RemotePath.join(targetDir, name)
                 Task {
                     do {
                         try await client.mkdir(target)
+                        self.directoryCache.invalidate(profileID: client.profile.id, path: targetDir)
                         refreshPane(role: .secondRemote, layout: layout)
-                    } catch { self.error = error.localizedDescription }
+                    } catch { self.presentError(error, protocolKind: client.profile.protocolKind) }
                 }
             default:
                 break
@@ -1199,6 +1231,7 @@ extension Workspace {
                         FileManager.default.createFile(atPath: tempEmpty.path, contents: Data())
                         defer { try? FileManager.default.removeItem(at: tempEmpty) }
                         try await targetClient.upload(tempEmpty, to: remoteFile, overwrite: false)
+                        self.directoryCache.invalidate(profileID: targetClient.profile.id, path: baseDir)
                         if let layout {
                             self.refreshPane(role: role, layout: layout)
                         } else {
@@ -1206,7 +1239,7 @@ extension Workspace {
                         }
                         self.flashNotice(L10n.tr("已创建空文件：\(name)", "Created file: \(name)"))
                     } catch {
-                        self.error = error.localizedDescription
+                        self.presentError(error, protocolKind: targetClient.profile.protocolKind)
                     }
                 }
             }
@@ -1256,6 +1289,7 @@ extension Workspace {
                 Task {
                     do {
                         try await targetClient.createSymlink(target: entry.path, at: linkPath)
+                        self.directoryCache.invalidate(profileID: targetClient.profile.id, path: parentDir)
                         if let layout {
                             self.refreshPane(role: role, layout: layout)
                         } else {
@@ -1263,7 +1297,7 @@ extension Workspace {
                         }
                         self.flashNotice(L10n.tr("已创建符号链接：\(linkName)", "Created symlink: \(linkName)"))
                     } catch {
-                        self.error = error.localizedDescription
+                        self.presentError(error, protocolKind: targetClient.profile.protocolKind)
                     }
                 }
             }
@@ -1278,27 +1312,48 @@ extension Workspace {
             return
         }
         guard let newName = BrowserPromptHelper.askText(title: L10n.tr("重命名", "Rename"), initial: entry.name) else { return }
+        renameEntry(entry, to: newName, in: role, layout: layout)
+    }
+
+    func renameEntry(_ entry: FileEntry, to newName: String, in role: BrowserPaneRole, layout: PaneLayoutController) {
+        guard let validatedName = InlineRenameHelper.validateRenamedName(newName, original: entry.name) else {
+            return
+        }
+        if role == .leftLocal || role == .primaryRemote {
+            performRename(entry, to: validatedName, remote: role == .primaryRemote)
+            return
+        }
         do {
-            try RemotePath.validateName(newName)
+            try RemotePath.validateName(validatedName)
             let parentDir = RemotePath.parent(entry.path)
             switch role {
             case .secondLocal:
-                let target = URL(fileURLWithPath: parentDir).appendingPathComponent(newName)
+                let target = URL(fileURLWithPath: parentDir).appendingPathComponent(validatedName)
                 try FileManager.default.moveItem(at: URL(fileURLWithPath: entry.path), to: target)
                 refreshPane(role: .secondLocal, layout: layout)
             case .secondRemote:
-                guard let client = layout.secondRemoteClient(speedLimit: speedLimit) else { return }
-                let target = try RemotePath.join(parentDir, newName)
+                guard let client = layout.secondRemoteClient(speedLimit: speedLimit) else {
+                    self.error = L10n.tr("请先连接服务器。", "Connect to a server first.")
+                    return
+                }
+                let target = try RemotePath.join(parentDir, validatedName)
+                if parentDir == layout.secondRemotePath && layout.secondRemoteFiles.contains(where: { $0.path == target }) {
+                    throw TransferError.conflict(validatedName)
+                }
                 Task {
                     do {
                         try await client.rename(entry.path, to: target)
+                        self.directoryCache.invalidate(profileID: client.profile.id, path: parentDir)
+                        if entry.isDirectory {
+                            self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: entry.path)
+                        }
                         refreshPane(role: .secondRemote, layout: layout)
-                    } catch { self.error = error.localizedDescription }
+                    } catch { self.presentError(error, protocolKind: client.profile.protocolKind) }
                 }
             default: break
             }
         } catch {
-            self.error = error.localizedDescription
+            self.presentError(error, protocolKind: role.isRemote ? layout.secondRemoteProfile?.protocolKind : nil)
         }
     }
 
@@ -1328,11 +1383,16 @@ extension Workspace {
             }
         case .secondRemote:
             guard let client = layout.secondRemoteClient(speedLimit: speedLimit) else { return }
+            let parentDir = RemotePath.parent(entry.path)
             Task {
                 do {
                     try await client.remove(entry.path, directory: entry.isDirectory)
+                    self.directoryCache.invalidate(profileID: client.profile.id, path: parentDir)
+                    if entry.isDirectory {
+                        self.directoryCache.invalidateSubtree(profileID: client.profile.id, prefix: entry.path)
+                    }
                     refreshPane(role: .secondRemote, layout: layout)
-                } catch { self.error = error.localizedDescription }
+                } catch { self.presentError(error, protocolKind: client.profile.protocolKind) }
             }
         default: break
         }
@@ -1382,8 +1442,12 @@ extension Workspace {
                         progress(TransferProgress(completedBytes: 1, totalBytes: 1))
                         await MainActor.run {
                             guard let self else { return }
-                            if let sourceRole { self.refreshPane(role: sourceRole, layout: layout) }
-                            self.refreshPane(role: targetRole, layout: layout)
+                            if let sourceRole {
+                                if sourceRole == .leftLocal { self.scheduleLocalRefresh() }
+                                else { self.refreshPane(role: sourceRole, layout: layout) }
+                            }
+                            if targetRole == .leftLocal { self.scheduleLocalRefresh() }
+                            else { self.refreshPane(role: targetRole, layout: layout) }
                         }
                         return
                     } catch {
@@ -1401,8 +1465,12 @@ extension Workspace {
                 }
                 await MainActor.run {
                     guard let self else { return }
-                    if let sourceRole, move { self.refreshPane(role: sourceRole, layout: layout) }
-                    self.refreshPane(role: targetRole, layout: layout)
+                    if let sourceRole, move {
+                        if sourceRole == .leftLocal { self.scheduleLocalRefresh() }
+                        else { self.refreshPane(role: sourceRole, layout: layout) }
+                    }
+                    if targetRole == .leftLocal { self.scheduleLocalRefresh() }
+                    else { self.refreshPane(role: targetRole, layout: layout) }
                 }
             }
         }
@@ -1462,7 +1530,10 @@ extension Workspace {
                                         overwrite: overwrite
                                     )
                                     try await task.run(client: targetClient, progress: progress)
-                                    await MainActor.run { self?.refreshPane(role: targetRole, layout: layout) }
+                                    await MainActor.run {
+                                        self?.directoryCache.invalidateSubtree(profileID: targetClient.profile.id, prefix: normalizedTarget)
+                                        self?.refreshPane(role: targetRole, layout: layout)
+                                    }
                                 }
                             }
                         }
@@ -1487,12 +1558,15 @@ extension Workspace {
                                 overwrite: overwrite
                             )
                             try await task.run(client: targetClient, progress: progress)
-                            await MainActor.run { self?.refreshPane(role: targetRole, layout: layout) }
+                            await MainActor.run {
+                                self?.directoryCache.invalidate(profileID: targetClient.profile.id, path: normalizedTarget)
+                                self?.refreshPane(role: targetRole, layout: layout)
+                            }
                         }
                     }
                 }
             } catch {
-                self.error = error.localizedDescription
+                self.presentError(error, protocolKind: targetClient.profile.protocolKind)
             }
         }
     }
@@ -1545,14 +1619,19 @@ extension Workspace {
                                     )
                                     try await task.run(client: sourceClient, progress: progress)
                                     await MainActor.run {
-                                        if let layout { self?.refreshPane(role: targetLocalRole, layout: layout) }
-                                        else { self?.refreshLocal() }
+                                        if targetLocalRole == .leftLocal {
+                                            self?.scheduleLocalRefresh()
+                                        } else if let layout {
+                                            self?.refreshPane(role: targetLocalRole, layout: layout)
+                                        } else {
+                                            self?.scheduleLocalRefresh()
+                                        }
                                     }
                                 }
                             }
                         }
                     } catch {
-                        self.error = error.localizedDescription
+                        self.presentError(error, protocolKind: sourceClient.profile.protocolKind)
                     }
                 }
             } else {
@@ -1567,8 +1646,13 @@ extension Workspace {
                     )
                     try await task.run(client: sourceClient, progress: progress)
                     await MainActor.run {
-                        if let layout { self?.refreshPane(role: targetLocalRole, layout: layout) }
-                        else { self?.refreshLocal() }
+                        if targetLocalRole == .leftLocal {
+                            self?.scheduleLocalRefresh()
+                        } else if let layout {
+                            self?.refreshPane(role: targetLocalRole, layout: layout)
+                        } else {
+                            self?.scheduleLocalRefresh()
+                        }
                     }
                 }
             }
@@ -1640,7 +1724,7 @@ extension Workspace {
                     }
                 }
             } catch {
-                self.error = error.localizedDescription
+                self.presentError(error, protocolKind: destinationClient.profile.protocolKind)
             }
         }
     }
@@ -1692,7 +1776,12 @@ extension Workspace {
                 progress(TransferProgress(completedBytes: half + tp.completed, totalBytes: total))
             }
             await MainActor.run {
-                self?.refreshPane(role: targetRole, layout: layout)
+                self?.directoryCache.invalidate(profileID: destinationClient.profile.id, path: RemotePath.parent(destinationPath))
+                if targetRole == .primaryRemote {
+                    self?.scheduleRemoteRefresh()
+                } else {
+                    self?.refreshPane(role: targetRole, layout: layout)
+                }
             }
         }
     }

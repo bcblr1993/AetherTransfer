@@ -321,6 +321,10 @@ struct ActivityBarView: View {
             ?? workspace.transferTasks.first(where: { $0.state == .queued })
     }
 
+    private var latestFailedTask: TransferTaskItem? {
+        workspace.transferTasks.first(where: { $0.state == .failed })
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             if let task = activeTask {
@@ -359,6 +363,26 @@ struct ActivityBarView: View {
                 .buttonStyle(.borderless)
                 .help(L10n.tr("取消全部传输", "Cancel All Transfers"))
                 .accessibilityLabel(L10n.tr("取消全部传输", "Cancel All Transfers"))
+            } else if let failed = latestFailedTask {
+                let sanitized = TranscriptRedactor.sanitize(failed.error ?? "")
+                let diagnosis = TransferErrorDiagnostics.diagnose(sanitized, protocolKind: workspace.connectedProfile?.protocolKind)
+                let summary = diagnosis.category == .unknown ? diagnosis.technicalDetail : diagnosis.summary
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.red)
+                Text("\(failed.name): \(summary.isEmpty ? L10n.tr("传输失败", "Transfer failed") : summary)")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help("\(summary)\n\(diagnosis.suggestion)")
+                Spacer()
+                Button(L10n.tr("查看队列…", "View Queue…")) {
+                    store.activeDrawerTab = .queue
+                    store.isActivityDrawerVisible = true
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11))
             } else {
                 Image(systemName: "arrow.up.arrow.down.circle")
                     .font(.system(size: 11.5))

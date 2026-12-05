@@ -105,6 +105,7 @@ final class TransmitV6UIStore: ObservableObject {
         proxyPasswordSaveTask = nil
         do {
             try ProxyCredentialStore.save(proxyDraft.password)
+            ConnectionSessionPool.drainAll()
         } catch {
             workspace?.error = error.localizedDescription
         }
@@ -119,6 +120,7 @@ final class TransmitV6UIStore: ObservableObject {
         } catch {
             workspace?.error = error.localizedDescription
         }
+        ConnectionSessionPool.drainAll()
         isHydrating = true
         proxyDraft = NetworkProxySettingsDraft()
         isHydrating = false
@@ -137,6 +139,7 @@ final class TransmitV6UIStore: ObservableObject {
         let config = Self.makeProxyConfig(from: newValue)
         do {
             try NetworkProxyStore.shared.save(config)
+            ConnectionSessionPool.drainAll()
         } catch {
             workspace?.error = error.localizedDescription
         }
@@ -149,6 +152,7 @@ final class TransmitV6UIStore: ObservableObject {
                 guard !Task.isCancelled else { return }
                 do {
                     try ProxyCredentialStore.save(latestPassword)
+                    ConnectionSessionPool.drainAll()
                 } catch {
                     self?.workspace?.error = error.localizedDescription
                 }

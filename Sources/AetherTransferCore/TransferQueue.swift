@@ -368,7 +368,7 @@ public final class TransferQueueManager: @unchecked Sendable {
             } catch is CancellationError {
                 self.finishTask(id: id, state: .cancelled, error: nil)
             } catch {
-                self.finishTask(id: id, state: .failed, error: error.localizedDescription)
+                self.finishTask(id: id, state: .failed, error: TranscriptRedactor.sanitize(error.localizedDescription))
             }
         }
 

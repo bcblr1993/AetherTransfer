@@ -302,10 +302,21 @@ extension Workspace {
     /// Revokes / forgets the saved SSH host key fingerprint for the specified bookmark.
     func revokeTrustedHostKey(for profileId: UUID) {
         guard let index = profiles.firstIndex(where: { $0.id == profileId }) else { return }
+        let oldProfile = profiles[index]
+        let oldCredentials = (try? CredentialStore.loadCredentials(id: profileId)) ?? Credentials()
+        drainSessionPool(for: oldProfile, credentials: oldCredentials)
+        if connectedProfile?.id == profileId {
+            drainConnectedSessionPool()
+        }
+        directoryCache.invalidateAll(for: profileId)
+
         let label = profiles[index].name.isEmpty ? profiles[index].host : profiles[index].name
         profiles[index].trustedHostKey = nil
         if connectedProfile?.id == profileId {
             connectedProfile?.trustedHostKey = nil
+            ConnectionSessionPool.drainAll()
+        } else if connectedProfile == nil && layout.secondRemoteProfile == nil {
+            ConnectionSessionPool.drainAll()
         }
         persist()
         flashNotice(L10n.tr("已撤销主机密钥信任：\(label)", "Revoked trusted host key for \(label)"))

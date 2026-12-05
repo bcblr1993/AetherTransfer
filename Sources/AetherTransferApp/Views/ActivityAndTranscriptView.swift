@@ -317,6 +317,7 @@ struct ActivityQueueDrawer: View {
                 TransferQueueRow(
                     item: item,
                     resolvedURL: store.resolvedURLString(for: item),
+                    protocolKind: workspace.connectedProfile?.protocolKind,
                     onMoveToTop: { store.moveQueuedTransferToTop(item.id) },
                     onCancel: { workspace.cancelTransfer(item.id) },
                     onRetry: { workspace.retryTransfer(item.id) },
@@ -673,6 +674,7 @@ struct TransfersPopoverView: View {
                         TransferQueueRow(
                             item: item,
                             resolvedURL: store.resolvedURLString(for: item),
+                            protocolKind: workspace.connectedProfile?.protocolKind,
                             compact: true,
                             onMoveToTop: { store.moveQueuedTransferToTop(item.id) },
                             onCancel: { workspace.cancelTransfer(item.id) },
@@ -760,6 +762,7 @@ private struct TransferModeMenuContent: View {
 private struct TransferQueueRow: View {
     let item: TransferTaskItem
     let resolvedURL: String?
+    var protocolKind: TransferProtocol? = nil
     var compact: Bool = false
     let onMoveToTop: () -> Void
     let onCancel: () -> Void
@@ -793,10 +796,20 @@ private struct TransferQueueRow: View {
                         drawerProgressContent
                     }
                 } else if let err = item.error {
-                    Text(TranscriptRedactor.sanitize(err))
-                        .font(.caption2)
-                        .foregroundStyle(.red)
-                        .lineLimit(1)
+                    let sanitizedErr = TranscriptRedactor.sanitize(err)
+                    let diagnosis = TransferErrorDiagnostics.diagnose(sanitizedErr, protocolKind: protocolKind)
+                    let causeText = diagnosis.category == .unknown ? diagnosis.technicalDetail : diagnosis.summary
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(causeText)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                        Text(diagnosis.suggestion)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .help("\(causeText)\n\(diagnosis.suggestion)\n\n\(diagnosis.technicalDetail)")
                 } else if compact {
                     HStack(spacing: 6) {
                         Text(item.state.localizedTitle)
