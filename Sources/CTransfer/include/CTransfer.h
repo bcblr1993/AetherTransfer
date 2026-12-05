@@ -26,8 +26,15 @@ typedef struct {
     int tcp_keepintvl_seconds;
 } ct_proxy_options_t;
 
+ATRequest *at_create_pooled(const char *pool_key, const char *url, const char *user, const char *password,
+                            const char *private_key, const char *passphrase, const char *fingerprint);
 ATRequest *at_create(const char *url, const char *user, const char *password,
                      const char *private_key, const char *passphrase, const char *fingerprint);
+void at_pool_drain_key(const char *pool_key);
+void at_pool_drain_all(void);
+int at_pool_idle_count(const char *pool_key);
+int64_t at_pool_total_hits(void);
+int64_t at_pool_total_misses(void);
 void at_destroy(ATRequest *request);
 void at_cancel(ATRequest *request);
 int at_set_ca_bundle(ATRequest *request, const char *path);
