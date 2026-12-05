@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.0] - 2026-12-05
+
+- feat(icon): adopt Option A 3D Air-Freight Transit Case 1024x1024 transparent 1:1 cutout icon (`website_content/apps/aethertransfer/media/icon.png` -> `AppIcon.icns`).
+- feat(pool): add persistent thread-safe libcurl session pool (`ATSessionPool` in `CTransfer.c` + `ConnectionSessionPool` in `ConnectionPool.swift`) with SHA-256 length-prefixed bucket keys isolating credentials, proxy settings, host keys, and protocol options, reusing only clean `CURLE_OK` non-cancelled handles while keeping TLS certificate verification and SFTP `CURLOPT_SSH_HOSTKEYFUNCTION` checks active.
+- feat(cache): add bounded thread-safe LRU `DirectoryListingCache` (128 entries, 60s TTL, subtree invalidation) and coalesced `scheduleLocalRefresh` / `scheduleRemoteRefresh` scheduling in `Workspace.swift`.
+- feat(browser): add Finder/Transmit-style Inline Rename (`InlineRenameHelper` with stem pre-selection on `Return`, validation, and `Escape` cancel) and `TypeAheadMatcher` rolling-buffer quick jump in `OutlineFileTableView`.
+- feat(diagnostics): add `TransferErrorDiagnostics` mapping raw libcurl, SFTP, FTP, TLS, cloud storage, and filesystem errors into normalized `ErrorCategory` diagnoses with bilingual root-cause hints and `TranscriptRedactor.sanitize` protection across queue, workspace, and sheet errors.
+- test(core,protocols): add `ConnectionPoolAndReliabilityTests` and `DirectoryCacheAndDiagnosticsTests`, expanding core XCTest and protocol integration coverage.
+
 ## [0.8.0] - 2026-12-04
 
 - feat(rules): add `RuleField.kind` (`RuleFileKind` classification), `RuleSizeUnit` (`Bytes`/`KB`/`MB`/`GB`), relative date operators (`withinLast`/`notWithinLast` with `RuleDateUnit` days/weeks/months), and an inline Rule Tester (`inlineRuleTesterBar`) in `RulesSettingsView`.

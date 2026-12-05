@@ -137,3 +137,13 @@
   - `./scripts/test_core.sh`：XCTest 104 项执行（82 项通过、22 项隔离协议夹具跳过、0 失败）；Swift Testing 10 个 Suite 138 项全部通过（0 失败）。
   - `./scripts/test_protocols.sh`：23 项真实本地回环集成测试全部通过（0 失败，`FTPSIntegrationTests` 1/1 + `ProtocolIntegrationTests` 22/22）。
   - `swift build -c release -Xswiftc -warnings-as-errors`：0 错误、0 警告；临时打包 `/tmp/AetherTransferVerify` 实机检查 `1280×820` 窗口正常、统一日志零故障告警、AppleScript 正常退出且无残留进程。
+
+2026-12-05：完成 v1.0.0 旗舰正式版开发、安全审计与全量门禁验证：
+- Option A 3D 航空货运箱图标：`website_content/apps/aethertransfer/media/icon.png` 升级为 Option A 3D 航空货运箱 `1024×1024` 透明 1:1 精抠图标，并由 `scripts/create_icon.swift` 生成应用 `AppIcon.icns`。
+- 持久化线程安全 libcurl 会话池：`CTransfer.c`（`ATSessionPool`）与 `ConnectionPool.swift`（`ConnectionSessionPool`）实现按长度前缀 SHA-256 哈希键隔离的句柄复用池（每键上限 4、总上限 24、60 秒 TTL），仅回收 `CURLE_OK` 且未取消句柄，借出/归还均执行 `curl_easy_reset` 并重新挂载 `CURLOPT_CAINFO` 与 SFTP `CURLOPT_SSH_HOSTKEYFUNCTION`；断连或凭据/代理变更时主动清空对应桶。
+- 有界 LRU 目录缓存与合并刷新调度：`DirectoryListingCache` 实现线程安全 128 项 / 60 秒 TTL LRU 缓存与子树失效，`Workspace.swift` 接入 `scheduleLocalRefresh` / `scheduleRemoteRefresh` 合并刷新调度。
+- 原生内联重命名、Type-Ahead 与双语错误诊断：`OutlineFileTableView` 接入 `InlineRenameHelper`（按 `Return` 预选主干名）与 `TypeAheadMatcher`（1 秒超时滚动匹配）；`TransferErrorDiagnostics` 对 libcurl/SFTP/FTP/TLS/云存储/文件系统错误输出 10 类双语根因诊断与 `TranscriptRedactor.sanitize` 脱敏技术细节。
+- 门禁与验证（2026-12-05，`feat/v1.0.0-flagship-release` `e3f7ea5`）：
+  - `./scripts/test_core.sh`：XCTest 119 项执行（97 项通过、22 项隔离协议夹具跳过、0 失败）；Swift Testing 10 个 Suite 138 项全部通过（0 失败）。
+  - `./scripts/test_protocols.sh`：23 项真实本地回环集成测试全部通过（0 失败，`FTPSIntegrationTests` 1/1 + `ProtocolIntegrationTests` 22/22），无残留夹具进程。
+  - `swift build -c release -Xswiftc -warnings-as-errors`：0 错误、0 警告；临时打包 `/tmp/AetherTransferVerify` 实机检查 `1280×820` 主窗口（`layer=0`）正常上屏、统一日志零 SwiftUI/AutoLayout/缺失符号/手势告警、AppleScript 正常退出且无残留进程。

@@ -2,6 +2,19 @@
 
 依据：本机 Transmit 协议菜单与 Panic 官方功能/协议文档（2026-10-07）。目标是等价的文件传输工作流，使用自己的品牌、代码与原生 macOS 26 Liquid Glass 设计。
 
+## 已完成对齐（v1.0.0 旗舰正式版）
+
+- **Option A 3D 航空货运箱图标（`website_content/apps/aethertransfer/media/icon.png`）**：
+  - 升级为 Option A 3D 航空货运箱 `1024×1024` 透明 RGBA 1:1 精抠图标，由 `scripts/create_icon.swift` 统一生成应用 `AppIcon.icns`。
+- **持久化线程安全 libcurl 会话池（`CTransfer.c` / `ConnectionPool.swift` / `RemoteClient.swift`）**：
+  - 新增 `ATSessionPool` 与 `ConnectionSessionPool`，按长度前缀 SHA-256 哈希键隔离不同连接资料、凭据、主机指纹、被动模式与网络代理配置；仅回收 `CURLE_OK` 且未取消的句柄（每键上限 4、总上限 24、60 秒 TTL），借出与归还均执行 `curl_easy_reset` 并持续强制 TLS `CURLOPT_CAINFO` 与 SFTP `CURLOPT_SSH_HOSTKEYFUNCTION` 校验。
+- **有界 LRU 目录列表缓存与合并刷新（`DirectoryListingCache.swift` / `Workspace.swift`）**：
+  - 新增线程安全有界 LRU `DirectoryListingCache`（默认 128 项 / 60 秒 TTL、支持单路径及子树失效）与 `scheduleLocalRefresh` / `scheduleRemoteRefresh` 防抖合并刷新调度，减少重复目录枚举开销。
+- **Finder/Transmit 内联重命名与 Type-Ahead 快速跳转（`DirectoryListingCache.swift` / `OutlineFileTableView.swift`）**：
+  - `NSOutlineView` 列表支持选中项按 `Return` 触发 `InlineRenameHelper` 原地编辑并自动预选非扩展名主干（点文件与目录按规处理、`Esc` 取消、拦截非法路径字符），以及 `TypeAheadMatcher` 键入滚动缓冲快速定位（前缀优先、大小写与变音符号不敏感）。
+- **脱敏双语传输错误诊断（`TransferErrorDiagnostics.swift`）**：
+  - 将原始协议、网络、超时、主机密钥变更、TLS 证书、认证、权限、冲突、未找到与配额/磁盘满错误映射为 10 类 `ErrorCategory` 双语根因摘要与建议，所有技术细节均经 `TranscriptRedactor.sanitize` 脱敏。
+
 ## 已完成对齐（v0.8.0 Transmit 5 严格对齐）
 
 - **高级文件规则与内联规则测试器（`FileRulesEngine.swift` / `SyncAndRulesView.swift`）**：
