@@ -114,7 +114,14 @@ public struct NetworkProxyConfig: Codable, Hashable, Sendable {
     }
 
     public var trimmedHost: String {
-        Self.sanitizeSingleLine(host)
+        let singleLine = Self.sanitizeSingleLine(host)
+        guard !singleLine.isEmpty else { return "" }
+        guard !singleLine.unicodeScalars.contains(where: {
+            $0 == "@" || $0 == "/" || $0 == "?" || $0 == "#" || CharacterSet.whitespacesAndNewlines.contains($0)
+        }) else {
+            return ""
+        }
+        return singleLine
     }
 
     public var trimmedUsername: String {
@@ -169,7 +176,7 @@ public struct NetworkProxyConfig: Codable, Hashable, Sendable {
             ? "keepalive=on(\(clampedKeepIdleSeconds)s/\(clampedKeepIntervalSeconds)s)"
             : "keepalive=off"
 
-        return "\(proxySummary) | \(keepAliveSummary)"
+        return TranscriptRedactor.sanitize("\(proxySummary) | \(keepAliveSummary)")
     }
 
     public func urlSessionProxyDictionary(password: String? = nil) -> [AnyHashable: Any]? {
@@ -345,8 +352,9 @@ public enum ProxyCredentialStore {
 
 internal final class ProxyURLSessionFactory: @unchecked Sendable {
     static let shared = ProxyURLSessionFactory()
+    private static let maxCachedSessions = 4
 
-    private struct CacheKey: Equatable {
+    private struct CacheKey: Hashable {
         let kind: ProxyKind
         let host: String
         let port: Int
@@ -356,18 +364,11 @@ internal final class ProxyURLSessionFactory: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var cachedKey: CacheKey?
-    private var cachedSession: URLSession?
+    private var sessions: [CacheKey: URLSession] = [:]
+    private var accessOrder: [CacheKey] = []
 
     func session(for config: NetworkProxyConfig, password: String) -> URLSession {
         guard config.isProxyActive else {
-            var stale: URLSession?
-            lock.withLock {
-                stale = cachedSession
-                cachedSession = nil
-                cachedKey = nil
-            }
-            stale?.finishTasksAndInvalidate()
             return .shared
         }
 
@@ -379,18 +380,27 @@ internal final class ProxyURLSessionFactory: @unchecked Sendable {
             bypassHosts: config.cleanedBypassHosts,
             password: password
         )
-        var stale: URLSession?
+        var evicted: [URLSession] = []
         let active: URLSession = lock.withLock {
-            if cachedKey == key, let existing = cachedSession {
+            if let existing = sessions[key] {
+                accessOrder.removeAll { $0 == key }
+                accessOrder.append(key)
                 return existing
             }
-            stale = cachedSession
             let created = URLSession(configuration: config.makeURLSessionConfiguration(password: password))
-            cachedKey = key
-            cachedSession = created
+            sessions[key] = created
+            accessOrder.append(key)
+            while accessOrder.count > Self.maxCachedSessions {
+                let oldest = accessOrder.removeFirst()
+                if let removed = sessions.removeValue(forKey: oldest) {
+                    evicted.append(removed)
+                }
+            }
             return created
         }
-        stale?.finishTasksAndInvalidate()
+        for stale in evicted {
+            stale.finishTasksAndInvalidate()
+        }
         return active
     }
 }

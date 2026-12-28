@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1] - 2026-12-28
+
+- fix(security): switch `RemotePath.validate`, `InlineRenameHelper`, and `SSHKeyManager` control-character checks to `unicodeScalars` to block Swift CRLF grapheme-cluster bypasses; validate `RemoteClient.mkdir`/`remove` and `BatchRenamer` names; strip setuid/setgid/sticky bits and verify `S_IFREG` in `LocalFileCommit`; reject symlinks in `FileDiffEngine` (`O_NOFOLLOW|O_NONBLOCK`); escape unzip glob wildcards in `ArchiveHelper`; validate `EncryptedProfileSync` envelope version/salt; expand `TranscriptRedactor` for `X-Subject-Token` and JSON `Proxy-Authorization`; block extended secret query keys and invalid local paths in `AutomationURLRouter`; reject malformed proxy hosts in `NetworkProxyConfig`.
+- fix(transfers): fix 0-byte resumable downloads/uploads, Keep-Both upload conflict checks, and empty checkpoint cleanup in `ResumableTransfer`; add concurrent `busy` guard and partial-file SHA-256 (`partialDigest`) integrity verification; add unpooled SFTP retry fallback for libcurl reused 0-byte `CURLE_TOO_MANY_REDIRECTS`; fix `TransferQueue` cancel race and operation cleanup; fix `WebDAVClient` `PROPFIND` double percent-decoding; fix `ArchiveHelper` >64 KiB pipe deadlock and atomic zip creation; fix `SyncEngine`, `SyncNavigation`, and `DragPathHelper` sibling prefix boundary matching and deepest-first sync deletion ordering.
+- fix(app): lock target server client snapshots for queued transfers and built-in editor to prevent cross-server routing; isolate `OutlineFileTableView` state across servers and remove main-thread drag semaphore; move `SSHKeyManagerSheet` and local sync/zip operations off `@MainActor`; mark secret clipboard copies with `ConcealedType`/`TransientType` and confirmation prompts; add single-prompt batch delete (`deleteEntries`), scrollable `TitlebarTabStripView`, isolated Quick Look staging directories, child `Progress` aggregation for multi-file drags, accurate swapped-pane `StatusBarView`, `AutoUpdater` `.zip` SHA-256 line preference, `ftpes` URL scheme registration, and Swift 6 `.build/out` cleanup support in `scripts/clean_generated.py`.
+- test(core,protocols): add `AuditSecurityAndEdgeCasesTests` (11 comprehensive security, protocol, concurrency, and boundary test suites) and real loopback SFTP overwrite/0-byte resumable integration tests in `ProtocolIntegrationTests`.
+
 ## [1.0.0] - 2026-12-05
 
 - feat(icon): adopt Option A 3D Air-Freight Transit Case 1024x1024 transparent 1:1 cutout icon (`website_content/apps/aethertransfer/media/icon.png` -> `AppIcon.icns`).

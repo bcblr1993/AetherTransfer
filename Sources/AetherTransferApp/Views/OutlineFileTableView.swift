@@ -319,6 +319,10 @@ struct OutlineFileTableView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.update(from: self)
     }
+
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.cancelAllInFlightLoads()
+    }
 }
 
 // MARK: - Column Identifiers
@@ -755,6 +759,8 @@ extension OutlineFileTableView {
         }
 
         private var lastRootPath: String = ""
+        private var lastIsRemote: Bool = false
+        private var lastProfileID: UUID?
         private var lastEntriesSignature: [EntrySnapshot] = []
         private var lastShowHidden: Bool = false
         private var lastQuery: String = ""
@@ -863,6 +869,8 @@ extension OutlineFileTableView {
 
             parent = view
             lastRootPath = view.rootPath
+            lastIsRemote = view.isRemote
+            lastProfileID = view.profileID
             lastShowHidden = view.showHidden
             lastQuery = view.query
             lastSortField = view.sortField
@@ -883,6 +891,8 @@ extension OutlineFileTableView {
 
         func update(from view: OutlineFileTableView) {
             let previousRoot = lastRootPath
+            let previousIsRemote = lastIsRemote
+            let previousProfileID = lastProfileID
             let previousShowHidden = lastShowHidden
             let previousQuery = lastQuery
             let previousSortField = lastSortField
@@ -894,6 +904,8 @@ extension OutlineFileTableView {
             parent = view
 
             let rootChanged = previousRoot != view.rootPath
+                || previousIsRemote != view.isRemote
+                || previousProfileID != view.profileID
             let entriesChanged = newSnapshots != lastEntriesSignature
             let filterChanged = previousShowHidden != view.showHidden || previousQuery != view.query
             let sortChanged = previousSortField != view.sortField
@@ -909,6 +921,8 @@ extension OutlineFileTableView {
                 resetTypeAhead()
                 resetAllStateForNewRoot()
                 lastRootPath = view.rootPath
+                lastIsRemote = view.isRemote
+                lastProfileID = view.profileID
                 lastEntriesSignature = newSnapshots
                 lastShowHidden = view.showHidden
                 lastQuery = view.query
@@ -959,6 +973,13 @@ extension OutlineFileTableView {
             if columnsChanged, let ov = outlineView, ov.bounds.width > 0 {
                 ov.sizeToFit()
             }
+        }
+
+        func cancelAllInFlightLoads() {
+            for task in inFlightLoads.values {
+                task.cancel()
+            }
+            inFlightLoads.removeAll()
         }
 
         private func resetAllStateForNewRoot() {
@@ -1858,7 +1879,7 @@ extension OutlineFileTableView {
                     isDirectory: entry.isDirectory,
                     size: entry.size
                 )
-                let draggedData = Self.extractDraggedFileData(from: provider) ?? (try? JSONEncoder().encode(draggedModel))
+                let draggedData = try? JSONEncoder().encode(draggedModel)
 
                 if !parent.isRemote {
                     let pbItem = NSPasteboardItem()
@@ -1884,22 +1905,6 @@ extension OutlineFileTableView {
                     return UncheckedSendableBox(value: promise)
                 }
             }.value
-        }
-
-        private static func extractDraggedFileData(from provider: NSItemProvider) -> Data? {
-            let typeId = UTType.aetherTransferItem.identifier
-            guard provider.hasItemConformingToTypeIdentifier(typeId) else { return nil }
-            final class DataBox: @unchecked Sendable {
-                var data: Data?
-            }
-            let box = DataBox()
-            let semaphore = DispatchSemaphore(value: 0)
-            provider.loadDataRepresentation(forTypeIdentifier: typeId) { data, _ in
-                box.data = data
-                semaphore.signal()
-            }
-            _ = semaphore.wait(timeout: .now() + .milliseconds(30))
-            return box.data
         }
 
         nonisolated func outlineView(
@@ -2157,6 +2162,7 @@ extension OutlineFileTableView {
                 guard !isProgrammaticUpdate,
                       let node = noteBox.value.userInfo?["NSObject"] as? OutlineFileNode else { return }
                 expandedPaths.remove(node.entry.path)
+                node.didLoadChildren = false
             }
         }
     }

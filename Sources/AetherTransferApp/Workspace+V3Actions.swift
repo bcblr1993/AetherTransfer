@@ -291,9 +291,7 @@ extension Workspace {
         store.bucketPickerProfile = profile
         store.bucketPickerCredentials = credentials
         store.bucketPickerOrigin = origin
-        if let onSelect {
-            store.onBucketSelected = onSelect
-        }
+        store.onBucketSelected = onSelect
 
         do {
             try profile.validateForBucketDiscovery()
@@ -581,7 +579,17 @@ extension Workspace {
 
     func v3SaveEditorContent(_ newContent: String, encoding: TextFileEncoding) {
         guard var ctx = editingFile else { return }
-        if ctx.remote, self.client == nil {
+        let targetRemoteClient: RemoteClient? = {
+            guard ctx.remote else { return nil }
+            if let snapshot = ctx.clientSnapshot {
+                return resolvedClient(preserving: snapshot)
+            }
+            if let current = self.client, ctx.profileID == nil || current.profile.id == ctx.profileID {
+                return current
+            }
+            return nil
+        }()
+        if ctx.remote, targetRemoteClient == nil {
             self.error = L10n.tr(
                 "连接已断开，无法保存远程文件。",
                 "Disconnected from server; cannot save remote file."
@@ -605,7 +613,7 @@ extension Workspace {
         Task { @MainActor [weak self] in
             guard let self else { return }
             if ctx.remote {
-                guard let client = self.client else {
+                guard let client = targetRemoteClient else {
                     self.error = L10n.tr(
                         "连接已断开，无法保存远程文件。",
                         "Disconnected from server; cannot save remote file."
@@ -623,7 +631,9 @@ extension Workspace {
                     }.value
                     try await client.upload(tempFile, to: ctx.path, overwrite: true)
                     self.directoryCache.invalidate(profileID: client.profile.id, path: RemotePath.parent(ctx.path))
-                    self.scheduleRemoteRefresh()
+                    if self.connectedProfile?.id == client.profile.id {
+                        self.scheduleRemoteRefresh()
+                    }
                     self.editingFile = nil
                     self.flashNotice(L10n.tr("已使用 \(encoding.localizedTitle) 保存远程文件", "Saved remote file (\(encoding.localizedTitle))"))
                 } catch {

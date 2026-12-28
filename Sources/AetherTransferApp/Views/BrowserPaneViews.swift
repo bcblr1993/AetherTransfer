@@ -494,9 +494,7 @@ struct BrowserEntryContextMenu: View {
             }
 
             Button(L10n.tr("删除所选 \(entries.count) 项", "Delete \(entries.count) Items"), role: .destructive) {
-                for file in entries {
-                    workspace.deleteEntry(file, in: role, layout: layout)
-                }
+                workspace.deleteEntries(entries, in: role, layout: layout)
             }
         } else {
             BrowserBackgroundContextMenu(
@@ -773,10 +771,10 @@ struct MainView: View {
 
             let leftAction = BrowserTransferRouter.oppositeAction(from: activeLeftRole, workspace: workspace, layout: layout)
             let rightAction = BrowserTransferRouter.oppositeAction(from: activeRightRole, workspace: workspace, layout: layout)
-            let uploadPair = activeLeftRole == .leftLocal
+            let uploadPair = !activeLeftRole.isRemote
                 ? (entries: leftSelectedEntries, action: leftAction)
                 : (entries: rightSelectedEntries, action: rightAction)
-            let downloadPair = activeRightRole == .primaryRemote
+            let downloadPair = activeRightRole.isRemote
                 ? (entries: rightSelectedEntries, action: rightAction)
                 : (entries: leftSelectedEntries, action: leftAction)
 
@@ -1908,9 +1906,7 @@ struct FilePaneView: View {
                 workspace.showInspector = true
             },
             onDelete: { entries in
-                for entry in entries {
-                    workspace.deleteEntry(entry, in: role, layout: layout)
-                }
+                workspace.deleteEntries(entries, in: role, layout: layout)
             },
             onRefresh: {
                 workspace.refreshPane(role: role, layout: layout)
@@ -2442,18 +2438,26 @@ struct StatusBarView: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var layout: PaneLayoutController
 
+    private var leftEntries: [FileEntry] {
+        layout.leftPaneSource == .primaryRemote ? workspace.remoteFiles : workspace.localFiles
+    }
+
+    private var leftSelection: Set<String> {
+        layout.leftPaneSource == .primaryRemote ? workspace.remoteSelection : workspace.localSelection
+    }
+
+    private var leftSelectedBytes: Int64 {
+        leftEntries
+            .filter { leftSelection.contains($0.id) && !$0.isDirectory }
+            .reduce(0) { $0 + $1.size }
+    }
+
     private var rightCount: Int {
         switch layout.rightPaneSource {
         case .primaryRemote: return workspace.remoteFiles.count
         case .secondLocal: return layout.secondLocalFiles.count
         case .secondRemote: return layout.secondRemoteFiles.count
         }
-    }
-
-    private var leftSelectedBytes: Int64 {
-        workspace.localFiles
-            .filter { workspace.localSelection.contains($0.id) && !$0.isDirectory }
-            .reduce(0) { $0 + $1.size }
     }
 
     private var rightSelectedCount: Int {
@@ -2495,11 +2499,18 @@ struct StatusBarView: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 6) {
+                if let server = workspace.connectedProfile, layout.leftPaneSource == .primaryRemote {
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
+                    Text(server.name.isEmpty ? server.host : server.name)
+                        .lineLimit(1)
+                    Text("·").foregroundStyle(.tertiary)
+                }
                 Text(paneSummary(
-                    count: workspace.localFiles.count,
-                    selectedCount: workspace.localSelection.count,
+                    count: leftEntries.count,
+                    selectedCount: leftSelection.count,
                     selectedBytes: leftSelectedBytes
                 ))
+                .monospacedDigit()
                 Spacer(minLength: 4)
                 if let notice = workspace.statusNotice {
                     Text(notice)
@@ -2524,6 +2535,7 @@ struct StatusBarView: View {
                     selectedCount: rightSelectedCount,
                     selectedBytes: rightSelectedBytes
                 ))
+                .monospacedDigit()
                 Spacer(minLength: 4)
             }
             .padding(.horizontal, 12)

@@ -317,7 +317,10 @@ int64_t at_pool_total_misses(void) {
     pthread_mutex_unlock(&at_pool_mutex);
     return misses;
 }
-void at_cancel(ATRequest *r) { atomic_store(&r->cancelled, 1); }
+void at_cancel(ATRequest *r) {
+    if (!r) return;
+    atomic_store(&r->cancelled, 1);
+}
 int at_set_ca_bundle(ATRequest *r, const char *path) {
     if (!r || !path || !*path) return CURLE_BAD_FUNCTION_ARGUMENT;
     return curl_easy_setopt(r->curl, CURLOPT_CAINFO, path);
@@ -491,6 +494,10 @@ int at_perform(ATRequest *r, int mode, const char *local, const char *commands, 
         curl_easy_setopt(r->curl, CURLOPT_WRITEFUNCTION, collect);
         curl_easy_setopt(r->curl, CURLOPT_WRITEDATA, r);
     } else if (mode == 1 || mode == 2) {
+        if (!local || !*local) {
+            snprintf(r->error, sizeof(r->error), "Invalid local transfer file path");
+            return CURLE_BAD_FUNCTION_ARGUMENT;
+        }
         if (mode == 1) {
             if (r->window && r->offset > 0) {
                 f = fopen(local, "r+b");
@@ -530,7 +537,12 @@ int at_perform(ATRequest *r, int mode, const char *local, const char *commands, 
             curl_easy_setopt(r->curl, CURLOPT_WRITEDATA, r);
         }
     } else {
+        if (!commands || !*commands) {
+            snprintf(r->error, sizeof(r->error), "Empty remote quote commands");
+            return CURLE_BAD_FUNCTION_ARGUMENT;
+        }
         char *copy = strdup(commands);
+        if (!copy) return CURLE_OUT_OF_MEMORY;
         char *save = NULL;
         for (char *line = strtok_r(copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) quotes = curl_slist_append(quotes, line);
         free(copy);
@@ -596,6 +608,6 @@ int at_perform_raw(ATRequest *r, const char *command) {
     r->reusable = (code == CURLE_OK && !atomic_load(&r->cancelled)) ? 1 : 0;
     return code;
 }
-const char *at_error(ATRequest *r) { return r->error; }
-const char *at_result(ATRequest *r) { return r->result ? r->result : ""; }
-const char *at_host_key(ATRequest *r) { return r->host_key ? r->host_key : ""; }
+const char *at_error(ATRequest *r) { return r ? r->error : ""; }
+const char *at_result(ATRequest *r) { return (r && r->result) ? r->result : ""; }
+const char *at_host_key(ATRequest *r) { return (r && r->host_key) ? r->host_key : ""; }

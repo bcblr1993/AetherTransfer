@@ -98,57 +98,57 @@ public enum TranscriptRedactor {
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]"
         ),
-        // 3a. Quoted Authorization headers (JSON {"Authorization": "..."} or curl -H "..." / -H '...')
+        // 3a. Quoted Authorization / Proxy-Authorization headers (JSON or curl -H "..." / -H '...')
         Rule(
-            #"("Authorization"[ \t]*:[ \t]*"(?:(?:AWS4-HMAC-SHA256|Basic|Bearer|SharedKey|Token|Digest|Negotiate)[ \t]+)?)[^"\r\n]+(")"#,
+            #"("(?:Proxy-)?Authorization"[ \t]*:[ \t]*"(?:(?:AWS4-HMAC-SHA256|Basic|Bearer|SharedKey|Token|Digest|Negotiate)[ \t]+)?)[^"\r\n]+(")"#,
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]$2"
         ),
         Rule(
-            #"('Authorization'[ \t]*:[ \t]*'(?:(?:AWS4-HMAC-SHA256|Basic|Bearer|SharedKey|Token|Digest|Negotiate)[ \t]+)?)[^'\r\n]+(')"#,
+            #"('(?:Proxy-)?Authorization'[ \t]*:[ \t]*'(?:(?:AWS4-HMAC-SHA256|Basic|Bearer|SharedKey|Token|Digest|Negotiate)[ \t]+)?)[^'\r\n]+(')"#,
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]$2"
         ),
         Rule(
-            #"("Authorization[ \t]*:[ \t]*(?:(?:AWS4-HMAC-SHA256|Basic|Bearer|SharedKey|Token|Digest|Negotiate)[ \t]+)?)[^"\r\n]+(")"#,
+            #"("(?:Proxy-)?Authorization[ \t]*:[ \t]*(?:(?:AWS4-HMAC-SHA256|Basic|Bearer|SharedKey|Token|Digest|Negotiate)[ \t]+)?)[^"\r\n]+(")"#,
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]$2"
         ),
         Rule(
-            #"('Authorization[ \t]*:[ \t]*(?:(?:AWS4-HMAC-SHA256|Basic|Bearer|SharedKey|Token|Digest|Negotiate)[ \t]+)?)[^'\r\n]+(')"#,
+            #"('(?:Proxy-)?Authorization[ \t]*:[ \t]*(?:(?:AWS4-HMAC-SHA256|Basic|Bearer|SharedKey|Token|Digest|Negotiate)[ \t]+)?)[^'\r\n]+(')"#,
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]$2"
         ),
-        // 3b. Unquoted HTTP Authorization headers (handles Digest with internal quotes to EOL without bleeding across newlines)
+        // 3b. Unquoted HTTP Authorization / Proxy-Authorization headers
         Rule(
-            #"((?:^|(?<=[^"'\w]))Authorization[ \t]*:[ \t]*(?:(?:AWS4-HMAC-SHA256|Basic|Bearer|SharedKey|Token|Digest|Negotiate)[ \t]+)?)[^\r\n]+"#,
+            #"((?:^|(?<=[^"'\w]))(?:Proxy-)?Authorization[ \t]*:[ \t]*(?:(?:AWS4-HMAC-SHA256|Basic|Bearer|SharedKey|Token|Digest|Negotiate)[ \t]+)?)[^\r\n]+"#,
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]"
         ),
         // 4a. Quoted cloud/auth HTTP headers
         Rule(
-            #"("(?:X-Amz-Security-Token|X-Amz-Signature|X-Auth-Token|X-Auth-Key)"[ \t]*:[ \t]*")[^"\r\n]+(")"#,
+            #"("(?:X-Amz-Security-Token|X-Amz-Signature|X-Auth-Token|X-Auth-Key|X-Subject-Token)"[ \t]*:[ \t]*")[^"\r\n]+(")"#,
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]$2"
         ),
         Rule(
-            #"('(?:X-Amz-Security-Token|X-Amz-Signature|X-Auth-Token|X-Auth-Key)'[ \t]*:[ \t]*')[^'\r\n]+(')"#,
+            #"('(?:X-Amz-Security-Token|X-Amz-Signature|X-Auth-Token|X-Auth-Key|X-Subject-Token)'[ \t]*:[ \t]*')[^'\r\n]+(')"#,
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]$2"
         ),
         Rule(
-            #"("(?:X-Amz-Security-Token|X-Amz-Signature|X-Auth-Token|X-Auth-Key)[ \t]*:[ \t]*)[^"\r\n]+(")"#,
+            #"("(?:X-Amz-Security-Token|X-Amz-Signature|X-Auth-Token|X-Auth-Key|X-Subject-Token)[ \t]*:[ \t]*)[^"\r\n]+(")"#,
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]$2"
         ),
         Rule(
-            #"('(?:X-Amz-Security-Token|X-Amz-Signature|X-Auth-Token|X-Auth-Key)[ \t]*:[ \t]*)[^'\r\n]+(')"#,
+            #"('(?:X-Amz-Security-Token|X-Amz-Signature|X-Auth-Token|X-Auth-Key|X-Subject-Token)[ \t]*:[ \t]*)[^'\r\n]+(')"#,
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]$2"
         ),
         // 4b. Unquoted cloud/auth HTTP headers
         Rule(
-            #"((?:^|(?<=[^"'\w]))(?:X-Amz-Security-Token|X-Amz-Signature|X-Auth-Token|X-Auth-Key)[ \t]*:[ \t]*)[^\r\n]+"#,
+            #"((?:^|(?<=[^"'\w]))(?:X-Amz-Security-Token|X-Amz-Signature|X-Auth-Token|X-Auth-Key|X-Subject-Token)[ \t]*:[ \t]*)[^\r\n]+"#,
             options: [.caseInsensitive],
             replacement: "$1[REDACTED]"
         ),
@@ -199,7 +199,20 @@ public final class TranscriptLogger: @unchecked Sendable {
     public let maxEntries: Int
     private let lock = NSLock()
     private var buffer: [TranscriptEntry] = []
-    public var onEntriesUpdated: (@Sendable () -> Void)?
+    private var _onEntriesUpdated: (@Sendable () -> Void)?
+
+    public var onEntriesUpdated: (@Sendable () -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onEntriesUpdated
+        }
+        set {
+            lock.lock()
+            _onEntriesUpdated = newValue
+            lock.unlock()
+        }
+    }
 
     public init(maxEntries: Int = 1000) {
         self.maxEntries = max(1, maxEntries)
@@ -225,7 +238,7 @@ public final class TranscriptLogger: @unchecked Sendable {
         if buffer.count > maxEntries {
             buffer.removeFirst(buffer.count - maxEntries)
         }
-        let callback = onEntriesUpdated
+        let callback = _onEntriesUpdated
         lock.unlock()
         callback?()
         return entry
@@ -273,7 +286,7 @@ public final class TranscriptLogger: @unchecked Sendable {
     public func clear() {
         lock.lock()
         buffer.removeAll()
-        let callback = onEntriesUpdated
+        let callback = _onEntriesUpdated
         lock.unlock()
         callback?()
     }

@@ -1788,7 +1788,9 @@ struct SSHKeyManagerSheet: View {
     @ObservedObject var workspace: Workspace
     @Environment(\.dismiss) private var dismiss
     @State private var activeTab: SSHManagerTab = .localKeys
-    @State private var keys: [SSHKeyPairItem] = SSHKeyManager.listKeys()
+    @State private var keys: [SSHKeyPairItem] = []
+    @State private var isLoadingKeys = false
+    @State private var isGeneratingKey = false
     @State private var newKeyName = "id_ed25519_aether"
     @State private var algorithm: SSHKeyAlgorithm = .ed25519
     @State private var comment = "\(NSUserName())@AetherTransfer"
@@ -1819,8 +1821,9 @@ struct SSHKeyManagerSheet: View {
                         importSSHKeyFile()
                     }
                     Button(L10n.tr("刷新", "Refresh")) {
-                        keys = SSHKeyManager.listKeys()
+                        Task { await reloadKeys() }
                     }
+                    .disabled(isLoadingKeys)
                 }
             }
             .padding(18)
@@ -1856,6 +1859,9 @@ struct SSHKeyManagerSheet: View {
             .background(.ultraThinMaterial)
         }
         .frame(width: 760, height: 500)
+        .task {
+            await reloadKeys()
+        }
         .alert(
             L10n.tr("您想将专用密钥拷贝到剪贴板吗？", "Do you want to copy the private key to the clipboard?"),
             isPresented: Binding(
@@ -1900,6 +1906,15 @@ struct SSHKeyManagerSheet: View {
         }
     }
 
+    private func reloadKeys() async {
+        isLoadingKeys = true
+        let loaded = await Task.detached(priority: .userInitiated) {
+            SSHKeyManager.listKeys()
+        }.value
+        keys = loaded
+        isLoadingKeys = false
+    }
+
     private func importSSHKeyFile() {
         keyActionError = nil
         let panel = NSOpenPanel()
@@ -1913,36 +1928,53 @@ struct SSHKeyManagerSheet: View {
             panel.directoryURL = sshDir
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let imported = try SSHKeyManager.importKeyFile(from: url)
-            keys = SSHKeyManager.listKeys()
-            workspace.flashNotice(L10n.tr("已导入 SSH 密钥「\(imported.name)」", "Imported SSH key \"\(imported.name)\""))
-        } catch {
-            keyActionError = error.localizedDescription
+        Task {
+            do {
+                let imported = try await Task.detached(priority: .userInitiated) {
+                    try SSHKeyManager.importKeyFile(from: url)
+                }.value
+                await reloadKeys()
+                workspace.flashNotice(L10n.tr("已导入 SSH 密钥「\(imported.name)」", "Imported SSH key \"\(imported.name)\""))
+            } catch {
+                keyActionError = error.localizedDescription
+            }
         }
     }
 
     private func copyPrivateKeyConfirmed(_ item: SSHKeyPairItem) {
         keyActionError = nil
-        do {
-            // Security: read on demand only after explicit user confirmation; never log private key content.
-            let privateKeyText = try SSHKeyManager.readPrivateKeyContent(at: item.privateKeyPath)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(privateKeyText, forType: .string)
-            workspace.flashNotice(L10n.tr("已将专用密钥「\(item.name)」拷贝到剪贴板", "Copied private key \"\(item.name)\" to clipboard"))
-        } catch {
-            keyActionError = error.localizedDescription
+        let path = item.privateKeyPath
+        let name = item.name
+        Task {
+            do {
+                // Security: read on demand only after explicit user confirmation; never log private key content.
+                let privateKeyText = try await Task.detached(priority: .userInitiated) {
+                    try SSHKeyManager.readPrivateKeyContent(at: path)
+                }.value
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(privateKeyText, forType: .string)
+                pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+                pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+                workspace.flashNotice(L10n.tr("已将专用密钥「\(name)」拷贝到剪贴板", "Copied private key \"\(name)\" to clipboard"))
+            } catch {
+                keyActionError = error.localizedDescription
+            }
         }
     }
 
     private func deleteKeyConfirmed(_ item: SSHKeyPairItem) {
         keyActionError = nil
-        do {
-            try SSHKeyManager.deleteKeyPair(item)
-            keys = SSHKeyManager.listKeys()
-            workspace.flashNotice(L10n.tr("已删除 SSH 密钥「\(item.name)」", "Deleted SSH key \"\(item.name)\""))
-        } catch {
-            keyActionError = error.localizedDescription
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try SSHKeyManager.deleteKeyPair(item)
+                }.value
+                await reloadKeys()
+                workspace.flashNotice(L10n.tr("已删除 SSH 密钥「\(item.name)」", "Deleted SSH key \"\(item.name)\""))
+            } catch {
+                keyActionError = error.localizedDescription
+            }
         }
     }
 
@@ -2051,24 +2083,42 @@ struct SSHKeyManagerSheet: View {
                             .foregroundStyle(.red)
                     }
 
-                    Button(L10n.tr("立即生成密钥对", "Generate Key Pair")) {
-                        do {
-                            errorMessage = nil
-                            let created = try SSHKeyManager.generateKeyPair(
-                                name: newKeyName,
-                                algorithm: algorithm,
-                                comment: comment,
-                                passphrase: passphrase
-                            )
-                            keys = SSHKeyManager.listKeys()
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(created.publicKeyContent, forType: .string)
-                            workspace.flashNotice(L10n.tr("已生成 \(created.name) 并复制公钥至剪贴板", "Generated \(created.name) and copied public key"))
-                        } catch {
-                            errorMessage = error.localizedDescription
+                    Button {
+                        errorMessage = nil
+                        isGeneratingKey = true
+                        let keyName = newKeyName
+                        let selectedAlg = algorithm
+                        let keyComment = comment
+                        let keyPassphrase = passphrase
+                        Task {
+                            do {
+                                let created = try await Task.detached(priority: .userInitiated) {
+                                    try SSHKeyManager.generateKeyPair(
+                                        name: keyName,
+                                        algorithm: selectedAlg,
+                                        comment: keyComment,
+                                        passphrase: keyPassphrase
+                                    )
+                                }.value
+                                await reloadKeys()
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(created.publicKeyContent, forType: .string)
+                                workspace.flashNotice(L10n.tr("已生成 \(created.name) 并复制公钥至剪贴板", "Generated \(created.name) and copied public key"))
+                            } catch {
+                                errorMessage = error.localizedDescription
+                            }
+                            isGeneratingKey = false
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isGeneratingKey {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(L10n.tr("立即生成密钥对", "Generate Key Pair"))
                         }
                     }
                     .buttonStyle(.glassProminent)
+                    .disabled(isGeneratingKey)
                 }
             }
             .formStyle(.grouped)

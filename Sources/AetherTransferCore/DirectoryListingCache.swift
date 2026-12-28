@@ -81,6 +81,7 @@ public final class DirectoryListingCache: @unchecked Sendable {
 
     /// Stores directory entries for `(profileID, path)`, refreshing TTL and evicting least-recently-used entries when full.
     public func store(_ entries: [FileEntry], for profileID: UUID, path: String) {
+        guard ttl > 0 else { return }
         let key = CacheKey(profileID: profileID, path: RemotePath.normalize(path))
         let now = nowProvider()
 
@@ -229,10 +230,7 @@ public enum InlineRenameHelper {
         guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else {
             return nil
         }
-        guard !trimmed.contains("/"),
-              !trimmed.contains("\0"),
-              !trimmed.contains("\n"),
-              !trimmed.contains("\r") else {
+        guard !trimmed.unicodeScalars.contains(where: { $0 == "/" || $0 == "\0" || $0 == "\n" || $0 == "\r" }) else {
             return nil
         }
         guard trimmed != original else {
@@ -304,7 +302,7 @@ public final class TypeAheadMatcher: @unchecked Sendable {
         let count = names.count
         let startIndex: Int
         if let current = currentSelectionIndex, current >= 0, current < count {
-            startIndex = (current + 1) % count
+            startIndex = query.count > 1 ? current : (current + 1) % count
         } else {
             startIndex = 0
         }

@@ -435,20 +435,24 @@ public enum TransferError: Error, LocalizedError, Sendable {
     case hostKeyRequired(key: String, changed: Bool), keychain(Int32)
     public var errorDescription: String? {
         switch self {
-        case .invalidConnection: "请检查服务器地址、端口和用户名。"
-        case .invalidPath: "文件名或路径不合法。"
-        case .invalidListing(let line): "服务器目录格式暂不支持：\(line)"
-        case .remote(let message): message
-        case .conflict(let name): "目标已经存在：\(name)"
-        case .hostKeyRequired(_, let changed): changed ? "服务器主机密钥已变化，连接被拒绝。" : "首次连接需要核对服务器指纹。"
-        case .keychain(let status): "钥匙串操作失败（\(status)）。"
+        case .invalidConnection: return L10n.tr("请检查服务器地址、端口和用户名。", "Please check the server host, port, and username.")
+        case .invalidPath: return L10n.tr("文件名或路径不合法。", "Invalid filename or path.")
+        case .invalidListing(let line): return L10n.tr("服务器目录格式暂不支持：\(line)", "Unsupported server directory listing format: \(line)")
+        case .remote(let message): return message
+        case .conflict(let name): return L10n.tr("目标已经存在：\(name)", "Target already exists: \(name)")
+        case .hostKeyRequired(_, let changed): return changed
+            ? L10n.tr("服务器主机密钥已变化，连接被拒绝。", "Server host key has changed; connection rejected.")
+            : L10n.tr("首次连接需要核对服务器指纹。", "Verify the server host fingerprint before connecting.")
+        case .keychain(let status): return L10n.tr("钥匙串操作失败（\(status)）。", "Keychain operation failed (\(status)).")
         }
     }
 }
 
 public enum RemotePath {
     public static func validate(_ path: String) throws {
-        guard !path.contains("\0"), !path.contains("\n"), !path.contains("\r") else { throw TransferError.invalidPath }
+        guard !path.unicodeScalars.contains(where: { $0 == "\0" || $0 == "\n" || $0 == "\r" }) else {
+            throw TransferError.invalidPath
+        }
     }
     public static func validateName(_ name: String) throws {
         try validate(name)
@@ -661,7 +665,7 @@ public struct POSIXPermissions: Hashable, Equatable, Sendable {
     }
 
     public var octalString: String {
-        String(format: "0%o", octalInt)
+        String(format: "0%03o", octalInt)
     }
 
     public var modeString: String {
@@ -739,8 +743,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
                     comparison = d1 < d2 ? .orderedAscending : .orderedDescending
                 }
             case .kind:
-                let k1 = a.kindDescription
-                let k2 = b.kindDescription
+                let k1 = a.localizedKindDescription
+                let k2 = b.localizedKindDescription
                 if k1 == k2 {
                     comparison = a.name.localizedStandardCompare(b.name)
                 } else {

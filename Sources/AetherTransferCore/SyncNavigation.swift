@@ -18,18 +18,22 @@ public struct SyncNavigationManager: Sendable {
 
     public func remotePathForLocalNavigation(to newLocalPath: String) -> String? {
         guard isEnabled else { return nil }
-        let normLocalRoot = (localRoot as NSString).standardizingPath
+        let trimmedLocalRoot = localRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedLocalRoot.isEmpty else { return nil }
+        let normLocalRoot = (trimmedLocalRoot as NSString).standardizingPath
         let normNewLocal = (newLocalPath as NSString).standardizingPath
+        let normRemoteRoot = RemotePath.normalize(remoteRoot)
 
-        guard normNewLocal.hasPrefix(normLocalRoot) else { return nil }
-        var relative = String(normNewLocal.dropFirst(normLocalRoot.count))
-        if relative.hasPrefix("/") { relative.removeFirst() }
-
+        if normNewLocal == normLocalRoot {
+            return normRemoteRoot
+        }
+        let localPrefix = normLocalRoot == "/" ? "/" : normLocalRoot + "/"
+        guard normNewLocal.hasPrefix(localPrefix) else { return nil }
+        let relative = String(normNewLocal.dropFirst(localPrefix.count))
         if relative.isEmpty {
-            return remoteRoot
+            return normRemoteRoot
         }
 
-        let normRemoteRoot = RemotePath.normalize(remoteRoot)
         if normRemoteRoot == "/" {
             return "/" + relative
         } else {
@@ -39,14 +43,18 @@ public struct SyncNavigationManager: Sendable {
 
     public func localPathForRemoteNavigation(to newRemotePath: String) -> String? {
         guard isEnabled else { return nil }
+        let trimmedLocalRoot = localRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedLocalRoot.isEmpty else { return nil }
         let normRemoteRoot = RemotePath.normalize(remoteRoot)
         let normNewRemote = RemotePath.normalize(newRemotePath)
+        let localURL = URL(fileURLWithPath: trimmedLocalRoot)
 
-        guard normNewRemote.hasPrefix(normRemoteRoot) else { return nil }
-        var relative = String(normNewRemote.dropFirst(normRemoteRoot.count))
-        if relative.hasPrefix("/") { relative.removeFirst() }
-
-        let localURL = URL(fileURLWithPath: localRoot)
+        if normNewRemote == normRemoteRoot {
+            return localURL.standardizedFileURL.path
+        }
+        let remotePrefix = normRemoteRoot == "/" ? "/" : normRemoteRoot + "/"
+        guard normNewRemote.hasPrefix(remotePrefix) else { return nil }
+        let relative = String(normNewRemote.dropFirst(remotePrefix.count))
         if relative.isEmpty {
             return localURL.standardizedFileURL.path
         } else {

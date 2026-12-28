@@ -14,22 +14,47 @@ public enum LocalFileCommit {
             throw TransferError.remote("暂存文件必须位于目标目录或其专属子目录。")
         }
 
+        var stagingStat = stat()
+        let stagingCheck: (rc: Int32, err: Int32) = staging.path.withCString { path in
+            let rc = lstat(path, &stagingStat)
+            return (rc, errno)
+        }
+        guard stagingCheck.rc == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: stagingCheck.err) ?? .ENOENT)
+        }
+        guard (stagingStat.st_mode & S_IFMT) == S_IFREG else {
+            throw TransferError.conflict(destination.lastPathComponent)
+        }
+
         var target = stat()
-        let exists = destination.path.withCString { lstat($0, &target) }
-        if exists == 0 {
+        let targetCheck: (rc: Int32, err: Int32) = destination.path.withCString { path in
+            let rc = lstat(path, &target)
+            return (rc, errno)
+        }
+        if targetCheck.rc == 0 {
             guard overwrite else { throw TransferError.conflict(destination.lastPathComponent) }
             guard target.st_mode & S_IFMT == S_IFREG else { throw TransferError.conflict(destination.lastPathComponent) }
-            guard staging.path.withCString({ chmod($0, target.st_mode & 0o7777) }) == 0 else { throw posixError() }
-        } else if errno != ENOENT {
-            throw posixError()
+            let safeMode = target.st_mode & 0o0777
+            let chmodResult: (rc: Int32, err: Int32) = staging.path.withCString { path in
+                let rc = chmod(path, safeMode)
+                return (rc, errno)
+            }
+            guard chmodResult.rc == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: chmodResult.err) ?? .EIO)
+            }
+        } else if targetCheck.err != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: targetCheck.err) ?? .EIO)
         }
 
         try Task.checkCancellation()
-        let result = staging.path.withCString { from in
-            destination.path.withCString { to in renamex_np(from, to, overwrite ? 0 : UInt32(RENAME_EXCL)) }
+        let renameResult: (rc: Int32, err: Int32) = staging.path.withCString { from in
+            destination.path.withCString { to in
+                let rc = renamex_np(from, to, overwrite ? 0 : UInt32(RENAME_EXCL))
+                return (rc, errno)
+            }
         }
-        guard result == 0 else {
-            let code = errno
+        guard renameResult.rc == 0 else {
+            let code = renameResult.err
             if code == EEXIST { throw TransferError.conflict(destination.lastPathComponent) }
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }

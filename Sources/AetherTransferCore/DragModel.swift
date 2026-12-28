@@ -48,13 +48,9 @@ public enum DragPathHelper {
         let normBase = RemotePath.normalize(base)
         let normChild = RemotePath.normalize(child)
         guard normChild != normBase else { return nil }
-        var rel = normChild
-        if rel.hasPrefix(normBase) {
-            rel = String(rel.dropFirst(normBase.count))
-        }
-        if rel.hasPrefix("/") {
-            rel = String(rel.dropFirst())
-        }
+        let prefix = normBase == "/" ? "/" : normBase + "/"
+        guard normChild.hasPrefix(prefix) else { return nil }
+        let rel = String(normChild.dropFirst(prefix.count))
         return rel.isEmpty ? nil : rel
     }
 }

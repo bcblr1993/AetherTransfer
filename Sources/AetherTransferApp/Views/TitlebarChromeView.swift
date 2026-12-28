@@ -47,9 +47,14 @@ struct TitlebarTabStripView: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(workspace.tabManager.tabs) { tab in
-                tabPill(for: tab)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(workspace.tabManager.tabs) { tab in
+                        tabPill(for: tab)
+                    }
+                }
             }
+            .frame(maxWidth: 640)
 
             Button {
                 workspace.addNewTab()
@@ -65,7 +70,6 @@ struct TitlebarTabStripView: View {
             .help(L10n.tr("新建标签页 (⌘T)", "New Tab (⌘T)"))
             .accessibilityLabel(L10n.tr("新建标签页", "New Tab"))
         }
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func tabDisplayTitle(for tab: TabSession) -> String {

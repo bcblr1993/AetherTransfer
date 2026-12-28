@@ -34,13 +34,23 @@ final class BatchRenameTests: XCTestCase {
     }
 
     func testCollisionDetection() {
+        let savedLang = L10n.currentPreference
+        defer { L10n.currentPreference = savedLang }
+
         let files = ["a.txt", "b.txt"]
         // Renaming everything to the same base causes collision
         let renamer = BatchRenamer(rule: .replace(find: "b", replaceWith: "a"))
-        let plan = renamer.plan(for: files)
 
-        XCTAssertEqual(plan[1].newName, "a.txt")
-        XCTAssertTrue(plan[1].hasError)
-        XCTAssertEqual(plan[1].errorDescription, "名称冲突")
+        L10n.currentPreference = .zhHans
+        let zhPlan = renamer.plan(for: files)
+        XCTAssertEqual(zhPlan[1].newName, "a.txt")
+        XCTAssertTrue(zhPlan[1].hasError)
+        XCTAssertEqual(zhPlan[1].errorDescription, "名称冲突")
+
+        L10n.currentPreference = .en
+        let enPlan = renamer.plan(for: files)
+        XCTAssertEqual(enPlan[1].newName, "a.txt")
+        XCTAssertTrue(enPlan[1].hasError)
+        XCTAssertEqual(enPlan[1].errorDescription, "Name conflict")
     }
 }

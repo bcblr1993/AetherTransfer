@@ -292,8 +292,10 @@ private final class PropfindXMLParserDelegate: NSObject, XMLParserDelegate {
         guard !rawHref.isEmpty else { return }
 
         let extractedPath: String
-        if let url = URL(string: rawHref), !url.path.isEmpty {
-            extractedPath = url.path.removingPercentEncoding ?? url.path
+        if let components = URLComponents(string: rawHref), !components.path.isEmpty {
+            extractedPath = components.path
+        } else if let url = URL(string: rawHref), !url.path.isEmpty {
+            extractedPath = url.path
         } else {
             extractedPath = rawHref.removingPercentEncoding ?? rawHref
         }

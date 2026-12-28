@@ -79,7 +79,9 @@ public enum EncryptedProfileSync {
         guard !masterPassword.isEmpty else { throw EncryptedProfileSyncError.emptyPassword }
         guard let envelope = try? JSONDecoder().decode(EncryptedVaultEnvelope.self, from: vaultData),
               envelope.magic == magicHeader,
+              envelope.version == 1,
               let salt = Data(base64Encoded: envelope.kdfSaltBase64),
+              !salt.isEmpty,
               let nonceData = Data(base64Encoded: envelope.nonceBase64),
               let nonce = try? AES.GCM.Nonce(data: nonceData),
               let ciphertext = Data(base64Encoded: envelope.ciphertextBase64),

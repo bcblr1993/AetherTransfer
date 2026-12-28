@@ -75,13 +75,13 @@ struct CertificateDetailsSheet: View {
                         if let from = info.validFrom {
                             detailRow(
                                 label: L10n.tr("生效日期", "Valid From"),
-                                value: L10n.formatTimestamp(from)
+                                value: L10n.formatDateTime(from)
                             )
                         }
                         if let until = info.validUntil {
                             detailRow(
                                 label: L10n.tr("过期日期", "Expires"),
-                                value: L10n.formatTimestamp(until) + (info.isExpired ? L10n.tr(" (已过期)", " (Expired)") : "")
+                                value: L10n.formatDateTime(until) + (info.isExpired ? L10n.tr(" (已过期)", " (Expired)") : "")
                             )
                         }
 

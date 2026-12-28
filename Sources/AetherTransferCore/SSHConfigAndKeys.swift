@@ -448,12 +448,8 @@ public enum SSHKeyManager: Sendable {
         guard !cleanName.isEmpty,
               cleanName != ".",
               cleanName != "..",
-              !cleanName.contains("/"),
-              !cleanName.contains("\\"),
               !cleanName.contains(".."),
-              !cleanName.contains("\0"),
-              !cleanName.contains("\n"),
-              !cleanName.contains("\r"),
+              !cleanName.unicodeScalars.contains(where: { $0 == "/" || $0 == "\\" || $0 == "\0" || $0 == "\n" || $0 == "\r" }),
               !cleanName.hasSuffix(".pub") else {
             throw TransferError.invalidPath
         }

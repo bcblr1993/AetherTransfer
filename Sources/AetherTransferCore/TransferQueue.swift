@@ -97,10 +97,24 @@ public final class TransferQueueManager: @unchecked Sendable {
     private var operations: [UUID: TransferOperation] = [:]
     private var finishHandlers: [UUID: TransferFinishHandler] = [:]
     private var runningTasks: [UUID: Task<Void, Never>] = [:]
+    private var pendingCancellations: Set<UUID> = []
     private var speedTrackers: [UUID: (lastTime: Date, lastBytes: Int64)] = [:]
     private var speedLimit: Int64?
     private var paused: Bool = false
-    public var onQueueUpdated: (@Sendable () -> Void)?
+    private var _onQueueUpdated: (@Sendable () -> Void)?
+
+    public var onQueueUpdated: (@Sendable () -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onQueueUpdated
+        }
+        set {
+            lock.lock()
+            _onQueueUpdated = newValue
+            lock.unlock()
+        }
+    }
 
     public init(maxConcurrentTransfers: Int = 3, speedLimitBytesPerSec: Int64? = nil) {
         self.maxConcurrent = min(10, max(1, maxConcurrentTransfers))
@@ -237,10 +251,14 @@ public final class TransferQueueManager: @unchecked Sendable {
         queuedOrder.removeAll { $0 == id }
         if let task = runningTasks[id] {
             task.cancel()
-        } else if let index = taskItems.firstIndex(where: { $0.id == id && $0.state == .queued }) {
-            taskItems[index].state = .cancelled
-            operations.removeValue(forKey: id)
-            handler = finishHandlers.removeValue(forKey: id)
+        } else if let index = taskItems.firstIndex(where: { $0.id == id }) {
+            if taskItems[index].state == .inProgress {
+                // Task transitioned to inProgress in processNext() before startTask() recorded its handle.
+                pendingCancellations.insert(id)
+            } else if taskItems[index].state == .queued {
+                taskItems[index].state = .cancelled
+                handler = finishHandlers.removeValue(forKey: id)
+            }
         }
         lock.unlock()
         handler?(.cancelled, nil)
@@ -296,7 +314,14 @@ public final class TransferQueueManager: @unchecked Sendable {
 
     public func clearCompleted() {
         lock.lock()
+        let completedIDs = Set(taskItems.filter { $0.state == .completed }.map(\.id))
         taskItems.removeAll { $0.state == .completed }
+        for id in completedIDs {
+            operations.removeValue(forKey: id)
+            finishHandlers.removeValue(forKey: id)
+            speedTrackers.removeValue(forKey: id)
+            pendingCancellations.remove(id)
+        }
         lock.unlock()
         notify()
     }
@@ -309,9 +334,12 @@ public final class TransferQueueManager: @unchecked Sendable {
         queuedOrder.removeAll()
         var handlers: [TransferFinishHandler] = []
         for i in 0..<taskItems.count {
-            if taskItems[i].state == .queued {
+            let id = taskItems[i].id
+            if taskItems[i].state == .inProgress && runningTasks[id] == nil {
+                pendingCancellations.insert(id)
+            } else if taskItems[i].state == .queued {
                 taskItems[i].state = .cancelled
-                if let handler = finishHandlers.removeValue(forKey: taskItems[i].id) { handlers.append(handler) }
+                if let handler = finishHandlers.removeValue(forKey: id) { handlers.append(handler) }
             }
         }
         lock.unlock()
@@ -339,6 +367,7 @@ public final class TransferQueueManager: @unchecked Sendable {
                let index = taskItems.firstIndex(where: { $0.id == id && $0.state == .queued }),
                let op = operations[id] {
                 taskItems[index].state = .inProgress
+                pendingCancellations.remove(id)
                 speedTrackers[id] = (Date(), 0)
                 toStart.append((id, op))
                 availableSlots -= 1
@@ -361,6 +390,7 @@ public final class TransferQueueManager: @unchecked Sendable {
         let task = Task { [weak self] in
             guard let self else { return }
             do {
+                try Task.checkCancellation()
                 try await operation { [weak self] progress in
                     self?.handleProgress(id: id, progress: progress)
                 }
@@ -372,12 +402,22 @@ public final class TransferQueueManager: @unchecked Sendable {
             }
         }
 
+        var shouldCancelImmediately = false
         lock.lock()
-        runningTasks[id] = task
-        if speedTrackers[id] == nil {
-            speedTrackers[id] = (Date(), 0)
+        let stillInProgress = taskItems.contains { $0.id == id && $0.state == .inProgress }
+        if pendingCancellations.remove(id) != nil {
+            shouldCancelImmediately = true
+            if stillInProgress {
+                runningTasks[id] = task
+            }
+        } else if stillInProgress {
+            runningTasks[id] = task
         }
         lock.unlock()
+
+        if shouldCancelImmediately {
+            task.cancel()
+        }
     }
 
     private func handleProgress(id: UUID, progress: TransferProgress) {
@@ -390,17 +430,17 @@ public final class TransferQueueManager: @unchecked Sendable {
         taskItems[index].totalBytes = progress.total
         taskItems[index].progress = progress.total > 0 ? min(1.0, Double(progress.completed) / Double(progress.total)) : 0
 
-        // Calculate speed
+        // Calculate speed without spiking on resumed transfers that start at a non-zero offset.
         let now = Date()
         if let tracker = speedTrackers[id] {
             let elapsed = now.timeIntervalSince(tracker.lastTime)
+            let bytesDelta = max(0, progress.completed - tracker.lastBytes)
             if elapsed >= 0.5 {
-                let bytesDelta = progress.completed - tracker.lastBytes
-                let speed = max(0, Double(bytesDelta) / elapsed)
+                let speed = Double(bytesDelta) / elapsed
                 taskItems[index].speedBytesPerSec = speed
                 speedTrackers[id] = (now, progress.completed)
-            } else if taskItems[index].speedBytesPerSec <= 0, elapsed >= 0.0001, progress.completed > 0 {
-                taskItems[index].speedBytesPerSec = max(0, Double(progress.completed) / elapsed)
+            } else if taskItems[index].speedBytesPerSec <= 0, elapsed >= 0.0001, bytesDelta > 0 {
+                taskItems[index].speedBytesPerSec = Double(bytesDelta) / elapsed
             }
         } else {
             speedTrackers[id] = (now, progress.completed)
@@ -420,6 +460,7 @@ public final class TransferQueueManager: @unchecked Sendable {
     private func finishTask(id: UUID, state: TransferState, error: String?) {
         lock.lock()
         queuedOrder.removeAll { $0 == id }
+        pendingCancellations.remove(id)
         if let index = taskItems.firstIndex(where: { $0.id == id }) {
             taskItems[index].state = state
             taskItems[index].error = error
@@ -427,6 +468,7 @@ public final class TransferQueueManager: @unchecked Sendable {
             taskItems[index].etaSeconds = nil
             if state == .completed {
                 taskItems[index].progress = 1.0
+                operations.removeValue(forKey: id)
             }
         }
         runningTasks.removeValue(forKey: id)
@@ -439,9 +481,10 @@ public final class TransferQueueManager: @unchecked Sendable {
     }
 
     private func notify() {
-        if let callback = onQueueUpdated {
-            callback()
-        }
+        lock.lock()
+        let callback = _onQueueUpdated
+        lock.unlock()
+        callback?()
     }
 
     public static func formatSpeed(_ bytesPerSec: Double) -> String {

@@ -1,5 +1,5 @@
 name: AetherTransfer
-version: "1.0.0"
+version: "1.0.1"
 order: 9
 repo: https://github.com/bcblr1993/AetherTransfer
 icon: ./media/icon.png
@@ -23,8 +23,8 @@ cardStats:
   - value: "本机 / Local"
     label: { zh: Keychain 凭据 · 脱敏日志 · 无追踪, en: "Keychain · Redacted Logs · No Tracking" }
 notice:
-  zh: "1.0.0 旗舰正式版发布：采用全新 Option A 3D 航空货运箱 1024px 1:1 图标；新增持久化线程安全 libcurl 会话池（ATSessionPool + ConnectionSessionPool）、有界 LRU 目录缓存（DirectoryListingCache）与合并刷新调度、Finder/Transmit 风格内联重命名（Return 预选主干）与 Type-Ahead 快速跳转，以及 TransferErrorDiagnostics 脱敏双语根因诊断提示。"
-  en: "Version 1.0.0 Flagship Release: adopts the Option A 3D Air-Freight Transit Case 1024px 1:1 cutout icon; adds a persistent thread-safe libcurl session pool (ATSessionPool + ConnectionSessionPool), bounded LRU DirectoryListingCache with coalesced refresh scheduling, Finder/Transmit-style Inline Rename (stem pre-selection on Return) and Type-Ahead quick jump, and TransferErrorDiagnostics redacted bilingual root-cause hints."
+  zh: "1.0.1 安全与稳定性加固版发布：基于全仓代码审计修复路径控制字符与 Zip 通配符校验、0 字节续传与局部 SHA-256 完整性核验、跨服务器队列隔离、超 64 KiB 压缩管道死锁及主线程阻塞问题，并升级 SSH 密钥异步管理、隐私剪贴板标记、多选单次确认批量删除与标签栏横向滚动体验。"
+  en: "Version 1.0.1 Security & Reliability Hardening: fixes path control-character and unzip wildcard validation, 0-byte resumable transfers with partial SHA-256 verification, cross-server queue isolation, >64 KiB archive pipe deadlocks, and main-thread stalls from a full codebase audit, while polishing async SSH key management, concealed clipboard markers, single-prompt batch delete, and scrollable tabs."
 hero:
   eyebrow: { zh: 文件传输 · 原生 Mac, en: File transfer · Native Mac }
   title: { zh: "文件两端，\n尽在掌握。", en: "Two sides.\nOne clear workspace." }

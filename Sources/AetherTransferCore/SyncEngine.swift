@@ -152,7 +152,7 @@ public struct SyncPlan: Sendable {
     public var totalTransferBytes: Int64 {
         activeItems.reduce(0) { total, item in
             if item.actionType == .upload || item.actionType == .download {
-                return total + item.size
+                return total + max(0, item.size)
             }
             return total
         }
@@ -494,8 +494,30 @@ public enum SyncEngine {
 
             case (.some(let local), .some(let remote)):
                 // Exists in both locations
-                if isDir {
+                if local.isDirectory && remote.isDirectory {
                     // Directories existing in both are identical/skipped
+                    continue
+                }
+                if local.isDirectory != remote.isDirectory {
+                    // Type mismatch (file vs directory): follow directional precedence instead of silently dropping
+                    switch direction {
+                    case .localToRemote:
+                        plannedItems.append(makeUpload(rel: rel, local: local, remotePath: remote.path, targetDate: remote.modified))
+                    case .remoteToLocal:
+                        plannedItems.append(makeDownload(rel: rel, localURL: local.fileURL, remote: remote, targetDate: local.modified))
+                    case .bidirectional:
+                        plannedItems.append(SyncItem(
+                            relativePath: rel,
+                            actionType: .skipIdentical,
+                            localURL: local.fileURL,
+                            remotePath: remote.path,
+                            size: max(local.size, remote.size),
+                            sourceDate: local.modified,
+                            targetDate: remote.modified,
+                            isDirectory: isDir,
+                            isEnabled: false
+                        ))
+                    }
                     continue
                 }
 
@@ -558,12 +580,24 @@ public enum SyncEngine {
             }
         }
 
+        // Order deletions deepest-path-first so files inside orphan directories are removed before parent directories.
+        let nonDeleteItems = plannedItems.filter { $0.actionType != .deleteRemote && $0.actionType != .deleteLocal }
+        let deleteItems = plannedItems
+            .filter { $0.actionType == .deleteRemote || $0.actionType == .deleteLocal }
+            .sorted { lhs, rhs in
+                let lhsDepth = lhs.relativePath.split(separator: "/").count
+                let rhsDepth = rhs.relativePath.split(separator: "/").count
+                if lhsDepth != rhsDepth { return lhsDepth > rhsDepth }
+                if lhs.isDirectory != rhs.isDirectory { return !lhs.isDirectory }
+                return lhs.relativePath > rhs.relativePath
+            }
+
         return SyncPlan(
             direction: direction,
             rule: rule,
             deleteOrphans: deleteOrphans,
             simulateOnly: options.simulateOnly,
-            items: plannedItems
+            items: nonDeleteItems + deleteItems
         )
     }
 
@@ -620,9 +654,10 @@ public enum SyncEngine {
 
     private static func normalizedRemoteRelativePath(_ entryPath: String, normalizedRemoteRoot: String) -> String? {
         let normalized = RemotePath.normalize(entryPath)
-        guard normalized.hasPrefix(normalizedRemoteRoot) else { return nil }
-        var rel = String(normalized.dropFirst(normalizedRemoteRoot.count))
-        if rel.hasPrefix("/") { rel.removeFirst() }
+        guard normalized != normalizedRemoteRoot else { return nil }
+        let prefix = normalizedRemoteRoot == "/" ? "/" : normalizedRemoteRoot + "/"
+        guard normalized.hasPrefix(prefix) else { return nil }
+        let rel = String(normalized.dropFirst(prefix.count))
         return rel.isEmpty ? nil : rel
     }
 
