@@ -53,8 +53,12 @@ public struct BatchRenamer: Sendable {
             case .addSuffix(let suffix):
                 newName = base + suffix + ext
             case .sequence(let format, let start, let padding):
-                let number = start + index
-                let numStr = String(format: "%0\(padding)d", number)
+                let (number, _) = start.addingReportingOverflow(index)
+                let clampedPadding = max(0, min(20, padding))
+                let isNegative = number < 0
+                let digits = isNegative ? String(number).dropFirst() : Substring(String(number))
+                let zeroCount = max(0, clampedPadding - digits.count)
+                let numStr = (isNegative ? "-" : "") + String(repeating: "0", count: zeroCount) + digits
                 let formatted = format.replacingOccurrences(of: "{N}", with: numStr)
                 newName = formatted + ext
             }
@@ -71,11 +75,21 @@ public struct BatchRenamer: Sendable {
         for (i, orig) in originalNames.enumerated() {
             let target = rawNewNames[i]
             let isCollision = (counts[target] ?? 0) > 1
+            let isValidName = (try? RemotePath.validateName(target)) != nil
+            let hasError = isCollision || !isValidName
+            let errorDescription: String?
+            if !isValidName {
+                errorDescription = L10n.tr("文件名不合法", "Invalid filename")
+            } else if isCollision {
+                errorDescription = L10n.tr("名称冲突", "Name conflict")
+            } else {
+                errorDescription = nil
+            }
             results.append(RenameItemPlan(
                 originalName: orig,
                 newName: target,
-                hasError: isCollision,
-                errorDescription: isCollision ? "名称冲突" : nil
+                hasError: hasError,
+                errorDescription: errorDescription
             ))
         }
         return results

@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 /// Errors produced by `FileDiffEngine`.
 public enum FileDiffError: LocalizedError, Sendable, Equatable {
@@ -321,33 +322,42 @@ public struct FileDiffEngine: Sendable {
     }
 
     private static func readCappedData(at url: URL, displayName: String, maxBytes: Int) throws -> Data {
-        let attrs: [FileAttributeKey: Any]
-        do {
-            attrs = try FileManager.default.attributesOfItem(atPath: url.path)
-        } catch {
+        let safeMaxBytes = max(0, min(maxBytes, Int.max - 1))
+        let descriptor = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else {
             throw FileDiffError.unreadableFile(name: displayName)
         }
-        if let fileSize = (attrs[.size] as? NSNumber)?.int64Value, fileSize > Int64(maxBytes) {
-            throw FileDiffError.fileTooLarge(name: displayName, byteCount: fileSize, limitBytes: Int64(maxBytes))
-        }
-        let handle: FileHandle
-        do {
-            handle = try FileHandle(forReadingFrom: url)
-        } catch {
-            throw FileDiffError.unreadableFile(name: displayName)
-        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
 
-        let data: Data
-        do {
-            data = try handle.read(upToCount: maxBytes + 1) ?? Data()
-        } catch {
+        var metadata = stat()
+        guard fstat(descriptor, &metadata) == 0,
+              (metadata.st_mode & S_IFMT) == S_IFREG else {
             throw FileDiffError.unreadableFile(name: displayName)
         }
-        if data.count > maxBytes {
-            throw FileDiffError.fileTooLarge(name: displayName, byteCount: Int64(data.count), limitBytes: Int64(maxBytes))
+        if metadata.st_size > Int64(safeMaxBytes) {
+            throw FileDiffError.fileTooLarge(name: displayName, byteCount: metadata.st_size, limitBytes: Int64(safeMaxBytes))
         }
-        return data
+
+        var collected = Data()
+        collected.reserveCapacity(Int(max(0, metadata.st_size)))
+        let chunkSize = 256 * 1024
+        while collected.count <= safeMaxBytes {
+            try Task.checkCancellation()
+            let remaining = (safeMaxBytes + 1) - collected.count
+            let chunk: Data
+            do {
+                chunk = try handle.read(upToCount: min(chunkSize, remaining)) ?? Data()
+            } catch {
+                throw FileDiffError.unreadableFile(name: displayName)
+            }
+            if chunk.isEmpty { break }
+            collected.append(chunk)
+        }
+        if collected.count > safeMaxBytes {
+            throw FileDiffError.fileTooLarge(name: displayName, byteCount: Int64(collected.count), limitBytes: Int64(safeMaxBytes))
+        }
+        return collected
     }
 
     private static func computeDiff(

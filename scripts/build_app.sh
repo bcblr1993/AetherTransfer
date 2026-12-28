@@ -2,14 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${VERSION:-1.0.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-2026120501}"
+VERSION="${VERSION:-1.0.1}"
+BUILD_NUMBER="${BUILD_NUMBER:-2026122801}"
 FEED_URL="${FEED_URL:-https://github.com/bcblr1993/AetherTransfer/releases/latest/download/appcast.json}"
 ENTITLEMENTS="scripts/Entitlements.plist"
 
-# Auto-detect Developer ID Application identity unless CODESIGN_IDENTITY is explicitly set
+# Auto-detect the latest non-expired Developer ID Application SHA-1 identity unless CODESIGN_IDENTITY is explicitly set
 if [ -z "${CODESIGN_IDENTITY:-}" ]; then
-    DETECTED_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/ {print $2; exit}')
+    DETECTED_ID=$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ {print $2; exit}')
     CODESIGN_IDENTITY="${DETECTED_ID:--}"
 fi
 
@@ -62,7 +62,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleURLTypes</key><array><dict>
 <key>CFBundleTypeRole</key><string>Editor</string>
 <key>CFBundleURLName</key><string>com.aethernative.AetherTransfer.url</string>
-<key>CFBundleURLSchemes</key><array><string>aethertransfer</string><string>sftp</string><string>ftp</string><string>ftps</string></array>
+<key>CFBundleURLSchemes</key><array><string>aethertransfer</string><string>sftp</string><string>ftp</string><string>ftps</string><string>ftpes</string></array>
 </dict></array>
 <key>UTExportedTypeDeclarations</key><array><dict>
 <key>UTTypeIdentifier</key><string>com.aethernative.aethertransfer.item</string>
@@ -146,8 +146,8 @@ cat > "outputs/appcast.json" <<JSON
     "sha256": "${ZIP_SHA256}",
     "sizeBytes": ${ZIP_SIZE},
     "minimumSystemVersion": "26.0",
-    "releaseNotesZh": "AetherTransfer v${VERSION}（旗舰正式版）：全新 Option A 3D 航空货运箱图标（1024px 1:1 透明抠图）；底层新增线程安全持久化 libcurl 会话池（ATSessionPool + ConnectionSessionPool），实现按 SHA-256 隔离键复用连接并在断连或配置变更时自动清空；新增有界 LRU 目录列表缓存（DirectoryListingCache）与防抖合并刷新调度；原生文件列表支持 Finder/Transmit 风格内联重命名（按 Return 预选文件名主干）与 Type-Ahead 快速键入跳转；新增 TransferErrorDiagnostics 脱敏双语根因诊断提示。",
-    "releaseNotesEn": "AetherTransfer v${VERSION} (Flagship Release): Adopts the new Option A 3D Air-Freight Transit Case icon (1024px 1:1 cutout); adds a persistent thread-safe libcurl session pool (ATSessionPool + ConnectionSessionPool) with SHA-256 bucket isolation and automatic invalidation; adds a bounded LRU DirectoryListingCache with coalesced refresh scheduling; adds Finder/Transmit-style Inline Rename (stem pre-selection on Return) and Type-Ahead quick jump in NSOutlineView; and introduces TransferErrorDiagnostics with secret-redacted bilingual root-cause hints."
+    "releaseNotesZh": "AetherTransfer v${VERSION}（安全与稳定性加固版）：全面修复代码审计发现的核心安全与并发边界问题——阻断 Swift CRLF 组合字符绕过与 Zip 通配符路径校验风险、支持 0 字节断点续传与下载断点 SHA-256 完整性校验、修复 libcurl SFTP 复用连接 0 字节下载回退与跨服务器队列上下文隔离、消除超 64 KiB 压缩管道死锁与主线程阻塞，并增强隐私剪贴板标记、多选单次确认批量删除、标签栏横向滚动与双栏状态栏联动。",
+    "releaseNotesEn": "AetherTransfer v${VERSION} (Security & Reliability Hardening): Fixes core security, protocol, and concurrency edge cases from a full codebase audit — blocks Swift CRLF grapheme-cluster bypasses and unzip wildcard glob escapes, fixes 0-byte resumable transfers with partial SHA-256 verification and concurrent busy guards, adds pooled SFTP 0-byte fallback and cross-server queue client isolation, eliminates >64 KiB archive pipe deadlocks and main-thread stalls, and adds concealed secret clipboard markers, single-prompt batch delete, scrollable tab strip, and swapped-pane status bar accuracy."
   }
 }
 JSON

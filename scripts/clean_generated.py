@@ -9,12 +9,24 @@ SEMVER_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$")
 INSTALLER_PATTERN = re.compile(r"^AetherTransfer-(.+)-arm64\.(dmg|zip)$")
 DISPOSABLE_SWIFT_NAMES = (
     "arm64-apple-macosx",
+    "out",
     "debug",
     "release",
     "build.db",
     "debug.yaml",
     "release.yaml",
+    "manifest.pif",
     "workspace-state.json",
+    "CACHEDIR.TAG",
+    ".buildSystem_debug",
+    ".buildSystem_release",
+    ".lock",
+    "artifacts",
+    "checkouts",
+    "repositories",
+)
+POST_RELEASE_EXTRA_SWIFT_NAMES = (
+    "fixture-venv",
 )
 DISPOSABLE_OUTPUT_DIRS = (
     "AetherTransfer.app",
@@ -48,12 +60,15 @@ def _remove_path(path: Path) -> int:
     return size
 
 
-def clean_swift(root: Path, *, remove_empty_build: bool = False) -> int:
+def clean_swift(root: Path, *, remove_empty_build: bool = False, include_fixtures: bool = False) -> int:
     build = root / ".build"
     if build.is_symlink():
         raise SystemExit("Refusing to clean a symlinked build directory")
     freed = 0
-    for name in DISPOSABLE_SWIFT_NAMES:
+    names = list(DISPOSABLE_SWIFT_NAMES)
+    if include_fixtures:
+        names.extend(POST_RELEASE_EXTRA_SWIFT_NAMES)
+    for name in names:
         path = build / name
         if path.is_symlink() or path.exists():
             freed += _remove_path(path)
@@ -91,7 +106,7 @@ def clean_post_release(root: Path, version: str) -> None:
             )
 
     deleted_records: list[tuple[str, int]] = []
-    swift_freed = clean_swift(root, remove_empty_build=True)
+    swift_freed = clean_swift(root, remove_empty_build=True, include_fixtures=True)
     if swift_freed > 0:
         deleted_records.append((".build/", swift_freed))
 

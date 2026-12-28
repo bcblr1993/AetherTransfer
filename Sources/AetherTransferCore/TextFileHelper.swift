@@ -37,9 +37,23 @@ public enum TextFileHelper {
     }
 
     public static func isProbablyTextData(_ data: Data) -> Bool {
-        let sample = data.prefix(1024)
+        if data.isEmpty { return true }
+        let limit = 1024
+        let sample = data.prefix(limit)
         if sample.contains(0) { return false }
-        return String(data: sample, encoding: .utf8) != nil
+        if String(data: sample, encoding: .utf8) != nil {
+            return true
+        }
+        // If we truncated mid-character at `limit`, trim up to 3 trailing bytes belonging to the split UTF-8 codepoint.
+        if data.count > limit {
+            for trim in 1...3 where sample.count > trim {
+                let candidate = sample.dropLast(trim)
+                if String(data: candidate, encoding: .utf8) != nil {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     public static func decodeText(_ data: Data, encoding: TextFileEncoding) throws -> String {

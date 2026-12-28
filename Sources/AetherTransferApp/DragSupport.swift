@@ -292,14 +292,27 @@ extension Workspace {
                         files.append((child.path, local, "\(item.name)/\(rel)", child.size))
                     }
                 }
-                let totalBytes = files.reduce(Int64(0)) { $0 + max(0, $1.size) }
-                if let progress, totalBytes > 0 {
-                    progress.totalUnitCount = totalBytes
+                let totalUnits = files.reduce(Int64(0)) { $0 + max(1, $1.size) }
+                if let progress {
+                    progress.totalUnitCount = max(1, totalUnits)
+                }
+                let childProgresses: [(file: (remote: String, local: URL, label: String, size: Int64), childProgress: Progress?)] = files.map { file in
+                    guard let progress else { return (file, nil) }
+                    let units = max(1, file.size)
+                    let child = Progress(totalUnitCount: units)
+                    progress.addChild(child, withPendingUnitCount: units)
+                    return (file, child)
                 }
                 try await withThrowingTaskGroup(of: Void.self) { group in
-                    for file in files {
+                    for entry in childProgresses {
                         group.addTask {
-                            try await self.enqueueDownloadAndWait(name: file.label, remote: file.remote, local: file.local, client: activeClient, parentProgress: progress)
+                            try await self.enqueueDownloadAndWait(
+                                name: entry.file.label,
+                                remote: entry.file.remote,
+                                local: entry.file.local,
+                                client: activeClient,
+                                itemProgress: entry.childProgress
+                            )
                         }
                     }
                     try await group.waitForAll()
@@ -308,7 +321,7 @@ extension Workspace {
                 if let progress, item.size > 0 {
                     progress.totalUnitCount = item.size
                 }
-                try await enqueueDownloadAndWait(name: item.name, remote: item.path, local: destination, client: activeClient, parentProgress: progress)
+                try await enqueueDownloadAndWait(name: item.name, remote: item.path, local: destination, client: activeClient, itemProgress: progress)
             }
         } catch {
             try? FileManager.default.removeItem(at: base)
@@ -322,37 +335,65 @@ extension Workspace {
         return destination
     }
 
-    private func enqueueDownloadAndWait(name: String, remote: String, local: URL, client: RemoteClient, parentProgress: Progress? = nil) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            var transferID: UUID?
-            transferID = enqueueTransfer(name: name, direction: .download, operation: { progress in
-                let task = try ResumableTransfer(direction: .download, local: local, remote: remote,
-                                                 profile: client.profile, overwrite: false)
-                try await task.run(client: client, progress: { tp in
-                    progress(tp)
-                    if let parentProgress {
-                        Task { @MainActor in
-                            parentProgress.completedUnitCount = tp.completed
-                            if tp.total > 0 {
-                                parentProgress.totalUnitCount = tp.total
+    private func enqueueDownloadAndWait(name: String, remote: String, local: URL, client: RemoteClient, itemProgress: Progress? = nil) async throws {
+        let cancelIDBox = DragTransferIDBox()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let transferID = enqueueTransfer(name: name, direction: .download, operation: { progress in
+                    let task = try ResumableTransfer(direction: .download, local: local, remote: remote,
+                                                     profile: client.profile, overwrite: false)
+                    try await task.run(client: client, progress: { tp in
+                        progress(tp)
+                        if let itemProgress {
+                            Task { @MainActor in
+                                if tp.total > 0 {
+                                    itemProgress.totalUnitCount = tp.total
+                                }
+                                itemProgress.completedUnitCount = min(itemProgress.totalUnitCount, tp.completed)
                             }
                         }
+                    })
+                }, onFinish: { state, message in
+                    switch state {
+                    case .completed:
+                        if let itemProgress {
+                            itemProgress.completedUnitCount = itemProgress.totalUnitCount
+                        }
+                        continuation.resume()
+                    case .cancelled:
+                        continuation.resume(throwing: CancellationError())
+                    default:
+                        continuation.resume(throwing: TransferError.remote(message ?? L10n.tr("下载失败。", "Download failed.")))
                     }
                 })
-            }, onFinish: { state, message in
-                switch state {
-                case .completed: continuation.resume()
-                case .cancelled: continuation.resume(throwing: CancellationError())
-                default: continuation.resume(throwing: TransferError.remote(message ?? L10n.tr("下载失败。", "Download failed.")))
-                }
-            })
-            if let parentProgress, let id = transferID {
-                parentProgress.cancellationHandler = { [weak self] in
-                    Task { @MainActor in
-                        self?.cancelTransfer(id)
+                cancelIDBox.set(transferID)
+                if let itemProgress {
+                    itemProgress.cancellationHandler = { [weak self] in
+                        Task { @MainActor in
+                            self?.cancelTransfer(transferID)
+                        }
                     }
                 }
             }
+        } onCancel: { [weak self] in
+            if let transferID = cancelIDBox.get() {
+                Task { @MainActor in
+                    self?.cancelTransfer(transferID)
+                }
+            }
         }
+    }
+}
+
+private final class DragTransferIDBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var id: UUID?
+
+    func set(_ value: UUID) {
+        lock.withLock { id = value }
+    }
+
+    func get() -> UUID? {
+        lock.withLock { id }
     }
 }

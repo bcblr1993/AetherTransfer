@@ -1073,15 +1073,14 @@ extension Workspace {
         case .secondRemote:
             guard !entry.isDirectory, let secondClient = layout.secondRemoteClient(speedLimit: speedLimit) else { return }
             isFetchingPreview = true
-            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("AetherPreview", isDirectory: true)
-            try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-            let cacheFile = tempDir.appendingPathComponent(entry.name)
+            let cacheFile = Self.makeQuickLookPreviewURL(for: entry.name)
             Task {
                 do {
                     try await secondClient.download(entry.path, to: cacheFile, overwrite: true)
                     self.previewURL = cacheFile
                     self.isFetchingPreview = false
                 } catch {
+                    try? FileManager.default.removeItem(at: cacheFile.deletingLastPathComponent())
                     self.isFetchingPreview = false
                     self.error = L10n.tr("预览下载失败: \(error.localizedDescription)",
                                          "Preview download failed: \(error.localizedDescription)")
@@ -1354,6 +1353,61 @@ extension Workspace {
             }
         } catch {
             self.presentError(error, protocolKind: role.isRemote ? layout.secondRemoteProfile?.protocolKind : nil)
+        }
+    }
+
+    func deleteEntries(_ entries: [FileEntry], in role: BrowserPaneRole, layout: PaneLayoutController) {
+        guard !entries.isEmpty else { return }
+        if entries.count == 1, let single = entries.first {
+            deleteEntry(single, in: role, layout: layout)
+            return
+        }
+        if FilesPreferencesStore.shared.askBeforeDeleting {
+            let alert = NSAlert()
+            alert.messageText = L10n.tr("删除所选 \(entries.count) 项？", "Delete \(entries.count) Selected Items?")
+            alert.informativeText = role.isRemote
+                ? L10n.tr("服务器删除无法从本机废纸篓恢复。", "Remote deletion is permanent and cannot be undone from local Trash.")
+                : L10n.tr("这些项目将移到废纸篓。", "These items will be moved to the Trash.")
+            alert.addButton(withTitle: L10n.tr("删除", "Delete"))
+            alert.addButton(withTitle: L10n.tr("取消", "Cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+
+        switch role {
+        case .leftLocal, .secondLocal:
+            var firstError: Error?
+            for entry in entries {
+                do {
+                    try FileManager.default.trashItem(at: URL(fileURLWithPath: entry.path), resultingItemURL: nil)
+                } catch {
+                    if firstError == nil { firstError = error }
+                }
+            }
+            if let firstError {
+                self.presentError(firstError)
+            }
+            refreshPane(role: role, layout: layout)
+        case .primaryRemote, .secondRemote:
+            guard let activeClient = client(for: role, layout: layout) else { return }
+            Task {
+                var firstError: Error?
+                for entry in entries {
+                    let parentDir = RemotePath.parent(entry.path)
+                    do {
+                        try await activeClient.remove(entry.path, directory: entry.isDirectory)
+                        self.directoryCache.invalidate(profileID: activeClient.profile.id, path: parentDir)
+                        if entry.isDirectory {
+                            self.directoryCache.invalidateSubtree(profileID: activeClient.profile.id, prefix: entry.path)
+                        }
+                    } catch {
+                        if firstError == nil { firstError = error }
+                    }
+                }
+                if let firstError {
+                    self.presentError(firstError, protocolKind: activeClient.profile.protocolKind)
+                }
+                refreshPane(role: role, layout: layout)
+            }
         }
     }
 

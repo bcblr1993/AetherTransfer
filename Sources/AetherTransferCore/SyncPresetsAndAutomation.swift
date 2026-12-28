@@ -168,6 +168,7 @@ public enum AutomationURLRouterError: Error, LocalizedError, Equatable, Sendable
     case invalidPresetID(String)
     case missingParameter(String)
     case invalidRemotePath
+    case invalidLocalPath
     case invalidDirection(String)
     case invalidBooleanParameter(name: String, value: String)
 
@@ -197,6 +198,11 @@ public enum AutomationURLRouterError: Error, LocalizedError, Equatable, Sendable
             return L10n.tr(
                 "自动化 URL 中的远程路径不合法。",
                 "Invalid remote path in automation URL."
+            )
+        case .invalidLocalPath:
+            return L10n.tr(
+                "自动化 URL 中的本地路径不合法。",
+                "Invalid local path in automation URL."
             )
         case .invalidDirection(let raw):
             return L10n.tr(
@@ -234,8 +240,14 @@ public enum AutomationURLRouter: Sendable {
         "x-amz-signature",
         "x-amz-security-token",
         "x-auth-token",
-        "x-auth-key"
+        "x-auth-key",
+        "client_secret",
+        "api_key",
+        "refresh_token",
+        "session_token"
     ]
+
+    private static let allForbiddenQueryKeys: Set<String> = forbiddenQueryKeys.union(extraRedactedQueryKeys)
 
     private static let supportedRoutes: Set<String> = [
         "sync",
@@ -257,7 +269,7 @@ public enum AutomationURLRouter: Sendable {
         let queryItems = components?.queryItems ?? []
         for item in queryItems {
             let normalizedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if forbiddenQueryKeys.contains(normalizedName) {
+            if allForbiddenQueryKeys.contains(normalizedName) {
                 throw AutomationURLRouterError.forbiddenQueryKey(item.name)
             }
         }
@@ -296,26 +308,31 @@ public enum AutomationURLRouter: Sendable {
 
         components.user = nil
         components.password = nil
+        if let fragment = components.fragment, !fragment.isEmpty {
+            let sanitizedFragment = TranscriptRedactor.sanitize(fragment)
+            components.fragment = sanitizedFragment
+        }
 
         if let items = components.queryItems, !items.isEmpty {
             let redactedMarker = "__AETHER_REDACTED__"
             var didRedactQuery = false
             components.queryItems = items.map { item in
                 let normalized = item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if forbiddenQueryKeys.contains(normalized) || extraRedactedQueryKeys.contains(normalized) {
+                if allForbiddenQueryKeys.contains(normalized) {
                     didRedactQuery = true
                     return URLQueryItem(name: item.name, value: redactedMarker)
                 }
                 return item
             }
             if let rendered = components.string {
-                return didRedactQuery
+                let replaced = didRedactQuery
                     ? rendered.replacingOccurrences(of: redactedMarker, with: "[REDACTED]")
                     : rendered
+                return TranscriptRedactor.sanitize(replaced)
             }
         }
 
-        return components.string ?? TranscriptRedactor.sanitize(url.absoluteString)
+        return TranscriptRedactor.sanitize(components.string ?? url.absoluteString)
     }
 
     public static func automationURL(forPreset preset: SyncPreset) -> URL {
@@ -360,7 +377,7 @@ public enum AutomationURLRouter: Sendable {
             throw AutomationURLRouterError.missingParameter("favorite")
         }
 
-        let localPath = queryValue(in: queryItems, keys: ["local", "localpath"])
+        let localPath = try optionalValidatedLocalPath(in: queryItems, keys: ["local", "localpath"])
         let remotePath = try optionalNormalizedRemotePath(in: queryItems, keys: ["remote", "remotepath", "path"])
         let direction = try parseDirection(in: queryItems)
         let simulateOnly = try parseBool(in: queryItems, keys: ["simulate", "simulateonly", "dryrun"], defaultValue: false)
@@ -397,7 +414,7 @@ public enum AutomationURLRouter: Sendable {
         guard let remotePath = try optionalNormalizedRemotePath(in: queryItems, keys: ["remote", "remotepath", "path"]) else {
             throw AutomationURLRouterError.missingParameter("remote")
         }
-        let localPath = queryValue(in: queryItems, keys: ["local", "localpath"])
+        let localPath = try optionalValidatedLocalPath(in: queryItems, keys: ["local", "localpath"])
         return .download(favoriteQuery: favorite, remotePath: remotePath, localPath: localPath)
     }
 
@@ -417,6 +434,18 @@ public enum AutomationURLRouter: Sendable {
             }
         }
         return nil
+    }
+
+    private static func optionalValidatedLocalPath(in items: [URLQueryItem], keys: [String]) throws -> String? {
+        guard let raw = queryValue(in: items, keys: keys) else {
+            return nil
+        }
+        guard raw.hasPrefix("/"),
+              !raw.unicodeScalars.contains(where: { $0 == "\0" || $0 == "\r" || $0 == "\n" }),
+              !raw.split(separator: "/").contains("..") else {
+            throw AutomationURLRouterError.invalidLocalPath
+        }
+        return raw
     }
 
     private static func optionalNormalizedRemotePath(in items: [URLQueryItem], keys: [String]) throws -> String? {

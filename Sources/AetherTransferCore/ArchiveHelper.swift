@@ -26,25 +26,17 @@ public enum ArchiveHelper {
 
         let destDir = destinationZipURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
-        if FileManager.default.fileExists(atPath: destinationZipURL.path) {
-            try FileManager.default.removeItem(at: destinationZipURL)
-        }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        let tempZipURL = destDir.appendingPathComponent(".aethertransfer-zip-\(UUID().uuidString).part")
+        defer { try? FileManager.default.removeItem(at: tempZipURL) }
 
         if sourceURLs.count == 1, let singleURL = sourceURLs.first {
             // Single file or directory: preserve root
-            process.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", singleURL.path, destinationZipURL.path]
-            let errPipe = Pipe()
-            process.standardError = errPipe
-            try process.run()
-            process.waitUntilExit()
-
-            if process.terminationStatus != 0 {
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let errMsg = String(data: errData, encoding: .utf8) ?? "未知错误"
-                throw ArchiveError.compressionFailed(errMsg)
+            let (status, _, stderr) = try runProcess(
+                executable: "/usr/bin/ditto",
+                arguments: ["-c", "-k", "--sequesterRsrc", "--keepParent", singleURL.path, tempZipURL.path]
+            )
+            if status != 0 {
+                throw ArchiveError.compressionFailed(stderr.isEmpty ? "ditto exit \(status)" : stderr)
             }
         } else {
             // Multiple items: stage into a temporary directory
@@ -52,36 +44,37 @@ public enum ArchiveHelper {
             try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: stageDir) }
 
+            var usedNames: [String] = []
             for url in sourceURLs {
-                let target = stageDir.appendingPathComponent(url.lastPathComponent)
+                let unique = RemotePath.uniqueName(for: url.lastPathComponent, existingNames: usedNames)
+                usedNames.append(unique)
+                let target = stageDir.appendingPathComponent(unique)
                 try FileManager.default.copyItem(at: url, to: target)
             }
 
-            process.arguments = ["-c", "-k", "--sequesterRsrc", stageDir.path, destinationZipURL.path]
-            let errPipe = Pipe()
-            process.standardError = errPipe
-            try process.run()
-            process.waitUntilExit()
-
-            if process.terminationStatus != 0 {
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let errMsg = String(data: errData, encoding: .utf8) ?? "未知错误"
-                throw ArchiveError.compressionFailed(errMsg)
+            let (status, _, stderr) = try runProcess(
+                executable: "/usr/bin/ditto",
+                arguments: ["-c", "-k", "--sequesterRsrc", stageDir.path, tempZipURL.path]
+            )
+            if status != 0 {
+                throw ArchiveError.compressionFailed(stderr.isEmpty ? "ditto exit \(status)" : stderr)
             }
         }
+
+        try LocalFileCommit.commitSync(tempZipURL, to: destinationZipURL, overwrite: true)
     }
 
     /// Safely extracts a ZIP archive off the main thread after pre-scanning entries to block Zip-Slip and symlink escapes.
     public static func extractZip(at zipURL: URL, to destinationDir: URL) async throws -> [URL] {
         try Task.checkCancellation()
-        return try await Task.detached {
+        let task = Task.detached { () -> [URL] in
             try Task.checkCancellation()
             guard FileManager.default.fileExists(atPath: zipURL.path) else {
                 throw ArchiveError.extractionFailed("Archive not found: \(zipURL.lastPathComponent)")
             }
 
             let entryNames = try listZipEntryNames(at: zipURL)
-            try validateNoSymlinkEntries(at: zipURL)
+            try validateNoUnsafeFileModes(at: zipURL)
 
             let standardizedDest = destinationDir.standardizedFileURL
             let destPrefix = standardizedDest.path.hasSuffix("/") ? standardizedDest.path : standardizedDest.path + "/"
@@ -105,18 +98,12 @@ public enum ArchiveHelper {
             try Task.checkCancellation()
             try FileManager.default.createDirectory(at: standardizedDest, withIntermediateDirectories: true)
 
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-            process.arguments = ["-x", "-k", zipURL.path, standardizedDest.path]
-            let errPipe = Pipe()
-            process.standardError = errPipe
-
-            try runProcessWithCancellation(process)
-
-            if process.terminationStatus != 0 {
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let errMsg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "ditto exit \(process.terminationStatus)"
-                throw ArchiveError.extractionFailed(errMsg)
+            let (status, _, stderr) = try runProcess(
+                executable: "/usr/bin/ditto",
+                arguments: ["-x", "-k", zipURL.path, standardizedDest.path]
+            )
+            if status != 0 {
+                throw ArchiveError.extractionFailed(stderr.isEmpty ? "ditto exit \(status)" : stderr)
             }
 
             let fm = FileManager.default
@@ -124,11 +111,33 @@ public enum ArchiveHelper {
                 let candidate = standardizedDest.appendingPathComponent(name)
                 return fm.fileExists(atPath: candidate.path) ? candidate : nil
             }
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private static func escapedUnzipArchivePath(_ path: String) -> String {
+        var escaped = ""
+        escaped.reserveCapacity(path.count + 8)
+        for ch in path {
+            switch ch {
+            case "[", "*", "?":
+                escaped.append("[")
+                escaped.append(ch)
+                escaped.append("]")
+            default:
+                escaped.append(ch)
+            }
+        }
+        return escaped
     }
 
     private static func listZipEntryNames(at zipURL: URL) throws -> [String] {
-        let (status, stdout, stderr) = try runUnzip(arguments: ["-Z1", zipURL.path])
+        let escapedPath = escapedUnzipArchivePath(zipURL.path)
+        let (status, stdout, stderr) = try runProcess(executable: "/usr/bin/unzip", arguments: ["-Z1", escapedPath])
         guard status == 0 else {
             let detail = stderr.isEmpty ? "unzip -Z1 exit \(status)" : stderr
             throw ArchiveError.extractionFailed(detail)
@@ -138,8 +147,9 @@ public enum ArchiveHelper {
             .filter { !$0.isEmpty }
     }
 
-    private static func validateNoSymlinkEntries(at zipURL: URL) throws {
-        let (status, stdout, stderr) = try runUnzip(arguments: ["-Z", zipURL.path])
+    private static func validateNoUnsafeFileModes(at zipURL: URL) throws {
+        let escapedPath = escapedUnzipArchivePath(zipURL.path)
+        let (status, stdout, stderr) = try runProcess(executable: "/usr/bin/unzip", arguments: ["-Z", escapedPath])
         guard status == 0 else {
             let detail = stderr.isEmpty ? "unzip -Z exit \(status)" : stderr
             throw ArchiveError.extractionFailed(detail)
@@ -150,10 +160,11 @@ public enum ArchiveHelper {
             if trimmed.hasPrefix("Archive:") || trimmed.hasPrefix("Zip file size:") {
                 continue
             }
-            // In `unzip -Z` (ZipInfo), POSIX mode starts the entry line; symlinks begin with `l` followed by 9 mode chars.
+            // In `unzip -Z` (ZipInfo), POSIX mode starts the entry line (10 chars). Reject symlinks and special nodes.
             if let modeToken = trimmed.split(whereSeparator: { $0.isWhitespace }).first,
                modeToken.count == 10,
-               modeToken.first == "l" {
+               let fileType = modeToken.first,
+               fileType != "-" && fileType != "d" {
                 throw ArchiveError.unsafeArchive(trimmed)
             }
         }
@@ -180,33 +191,95 @@ public enum ArchiveHelper {
         }
     }
 
-    private static func runUnzip(arguments: [String]) throws -> (status: Int32, stdout: String, stderr: String) {
+    private final class OutputCollector: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage = Data()
+        private let maxBytes: Int
+
+        init(maxBytes: Int) {
+            self.maxBytes = maxBytes
+        }
+
+        func append(_ chunk: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard storage.count < maxBytes else { return }
+            let remaining = maxBytes - storage.count
+            if chunk.count <= remaining {
+                storage.append(chunk)
+            } else {
+                storage.append(chunk.prefix(remaining))
+            }
+        }
+
+        func data() -> Data {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+    }
+
+    /// Runs a subprocess while concurrently draining stdout/stderr pipes to avoid 64 KiB pipe buffer deadlocks.
+    private static func runProcess(
+        executable: String,
+        arguments: [String],
+        maxOutputBytes: Int = 32 * 1024 * 1024
+    ) throws -> (status: Int32, stdout: String, stderr: String) {
+        try Task.checkCancellation()
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+
         let outPipe = Pipe()
         let errPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = errPipe
 
-        try runProcessWithCancellation(process)
+        let outCollector = OutputCollector(maxBytes: maxOutputBytes)
+        let errCollector = OutputCollector(maxBytes: 1024 * 1024)
+        let readGroup = DispatchGroup()
 
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        let stdout = String(data: outData, encoding: .utf8) ?? ""
-        let stderr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return (process.terminationStatus, stdout, stderr)
-    }
+        let outHandle = outPipe.fileHandleForReading
+        let errHandle = errPipe.fileHandleForReading
 
-    private static func runProcessWithCancellation(_ process: Process) throws {
-        try Task.checkCancellation()
         try process.run()
+        try? outPipe.fileHandleForWriting.close()
+        try? errPipe.fileHandleForWriting.close()
+
+        readGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { readGroup.leave() }
+            while true {
+                let chunk = (try? outHandle.read(upToCount: 64 * 1024)) ?? Data()
+                if chunk.isEmpty { break }
+                outCollector.append(chunk)
+            }
+        }
+
+        readGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { readGroup.leave() }
+            while true {
+                let chunk = (try? errHandle.read(upToCount: 64 * 1024)) ?? Data()
+                if chunk.isEmpty { break }
+                errCollector.append(chunk)
+            }
+        }
+
         while process.isRunning {
             if Task.isCancelled {
                 process.terminate()
+                process.waitUntilExit()
+                readGroup.wait()
                 throw CancellationError()
             }
             Thread.sleep(forTimeInterval: 0.01)
         }
+        process.waitUntilExit()
+        readGroup.wait()
+
+        let stdout = String(data: outCollector.data(), encoding: .utf8) ?? ""
+        let stderr = String(data: errCollector.data(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (process.terminationStatus, stdout, stderr)
     }
 }

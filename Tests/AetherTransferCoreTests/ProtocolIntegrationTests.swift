@@ -1274,4 +1274,62 @@ private final class FixtureTLSDelegate: NSObject, URLSessionDelegate, URLSession
             XCTAssertTrue(server.recordedDeletedPaths().contains("cancel-direct.bin"))
         }
     }
+
+    func testSFTPOverwriteAndZeroByteResumableTransfersAcrossFTPAndSFTP() async throws {
+        // 1. SFTP overwrite: true replacing an existing remote file
+        do {
+            let sftp = try client(.sftp)
+            let dir = try makeTempDir("aether-sftp-overwrite")
+            defer { try? FileManager.default.removeItem(at: dir) }
+
+            let remotePath = "/sftp-overwrite-\(UUID().uuidString).txt"
+            let v1 = dir.appendingPathComponent("v1.txt")
+            let v2 = dir.appendingPathComponent("v2.txt")
+            try Data("original-sftp-body".utf8).write(to: v1)
+            try Data("replaced-sftp-body-longer".utf8).write(to: v2)
+
+            try await sftp.upload(v1, to: remotePath, overwrite: false)
+            try await sftp.upload(v2, to: remotePath, overwrite: true)
+
+            let check = dir.appendingPathComponent("check.txt")
+            try await sftp.download(remotePath, to: check, overwrite: true)
+            XCTAssertEqual(try Data(contentsOf: check), Data("replaced-sftp-body-longer".utf8))
+            try await sftp.remove(remotePath, directory: false)
+        }
+
+        // 2. 0-byte upload & download + Keep-Both upload via ResumableTransfer over real FTP & SFTP
+        for kind in [TransferProtocol.ftp, TransferProtocol.sftp] {
+            let remote = try client(kind)
+            let dir = try makeTempDir("aether-zero-proto-\(kind.rawValue)")
+            defer { try? FileManager.default.removeItem(at: dir) }
+
+            let store = ResumeTransferStore(directory: dir.appendingPathComponent("journal"))
+            let remoteDir = "/zero-\(kind.rawValue)-\(UUID().uuidString)"
+            try await remote.mkdir(remoteDir)
+
+            let zeroSrc = dir.appendingPathComponent("empty.dat")
+            try Data().write(to: zeroSrc)
+            let remoteZero = try RemotePath.join(remoteDir, "empty.dat")
+
+            let upZero = try ResumableTransfer(direction: .upload, local: zeroSrc, remote: remoteZero, profile: remote.profile, overwrite: false, store: store)
+            try await upZero.run(client: remote)
+
+            let zeroDst = dir.appendingPathComponent("downloaded-empty.dat")
+            let dlZero = try ResumableTransfer(direction: .download, local: zeroDst, remote: remoteZero, profile: remote.profile, overwrite: false, store: store)
+            try await dlZero.run(client: remote)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: zeroDst.path), "0-byte download must create file for \(kind.rawValue)")
+            XCTAssertEqual(try Data(contentsOf: zeroDst), Data())
+
+            // Keep-Both upload: local name matches existing remote file `empty.dat`, uploading to `empty (1).dat`
+            let remoteCopy = try RemotePath.join(remoteDir, "empty (1).dat")
+            let keepBoth = try ResumableTransfer(direction: .upload, local: zeroSrc, remote: remoteCopy, profile: remote.profile, overwrite: false, store: store)
+            try await keepBoth.run(client: remote)
+            let listing = try await remote.list(remoteDir)
+            XCTAssertEqual(Set(listing.map(\.name)), Set(["empty.dat", "empty (1).dat"]))
+
+            try await remote.remove(remoteZero, directory: false)
+            try await remote.remove(remoteCopy, directory: false)
+            try await remote.remove(remoteDir, directory: true)
+        }
+    }
 }

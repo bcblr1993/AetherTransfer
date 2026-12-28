@@ -204,90 +204,99 @@ public enum CertificateInspector {
         port: NWEndpoint.Port,
         timeoutSeconds: Int
     ) async throws -> ServerCertificateInfo {
-        try await withCheckedThrowingContinuation { continuation in
-            let state = CertificateProbeState()
-            let queue = DispatchQueue(label: "com.aethernative.AetherTransfer.certInspector", qos: .userInitiated)
-            let tlsOptions = NWProtocolTLS.Options()
+        try Task.checkCancellation()
+        let queue = DispatchQueue(label: "com.aethernative.AetherTransfer.certInspector", qos: .userInitiated)
+        let tlsOptions = NWProtocolTLS.Options()
+        let state = CertificateProbeState()
 
-            sec_protocol_options_set_verify_block(tlsOptions.securityProtocolOptions, { _, secTrust, complete in
-                let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
-                var cfError: CFError?
-                let trusted = SecTrustEvaluateWithError(trust, &cfError)
-                let info = extractCertificateInfo(
-                    trust: trust,
-                    protocolTitle: protocolTitle,
-                    host: host,
-                    port: Int(port.rawValue),
-                    isTrusted: trusted,
-                    trustError: cfError as Error?
-                )
-                state.setCaptured(info)
-                complete(true)
-            }, queue)
+        sec_protocol_options_set_verify_block(tlsOptions.securityProtocolOptions, { _, secTrust, complete in
+            let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
+            var cfError: CFError?
+            let trusted = SecTrustEvaluateWithError(trust, &cfError)
+            let info = extractCertificateInfo(
+                trust: trust,
+                protocolTitle: protocolTitle,
+                host: host,
+                port: Int(port.rawValue),
+                isTrusted: trusted,
+                trustError: cfError as Error?
+            )
+            state.setCaptured(info)
+            complete(true)
+        }, queue)
 
-            let params = NWParameters(tls: tlsOptions)
-            let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: params)
+        let params = NWParameters(tls: tlsOptions)
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: params)
 
-            queue.asyncAfter(deadline: .now() + .seconds(max(2, timeoutSeconds))) {
-                state.finishOnce {
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.asyncAfter(deadline: .now() + .seconds(max(2, timeoutSeconds))) {
+                    state.finishOnce {
+                        connection.cancel()
+                        if let captured = state.currentCaptured() {
+                            continuation.resume(returning: captured)
+                        } else {
+                            continuation.resume(throwing: TransferError.remote(L10n.tr("获取服务器证书超时。", "Timed out inspecting server certificate.")))
+                        }
+                    }
+                }
+
+                connection.stateUpdateHandler = { connState in
+                    switch connState {
+                    case .ready:
+                        state.finishOnce {
+                            connection.cancel()
+                            if let captured = state.currentCaptured() {
+                                continuation.resume(returning: captured)
+                            } else {
+                                continuation.resume(returning: ServerCertificateInfo(
+                                    protocolTitle: protocolTitle,
+                                    host: host,
+                                    port: Int(port.rawValue),
+                                    isTLS: true,
+                                    isSSH: false,
+                                    isTrusted: true,
+                                    subject: host,
+                                    issuer: "TLS Session Resumed",
+                                    serialNumber: "—",
+                                    sha256Fingerprint: "—",
+                                    note: L10n.tr(
+                                        "TLS 会话已完成；未返回可提取的叶证书细节。",
+                                        "TLS handshake completed without leaf certificate details."
+                                    )
+                                ))
+                            }
+                        }
+                    case .failed(let nwError):
+                        state.finishOnce {
+                            connection.cancel()
+                            if let captured = state.currentCaptured() {
+                                continuation.resume(returning: captured)
+                            } else {
+                                continuation.resume(throwing: TransferError.remote(nwError.localizedDescription))
+                            }
+                        }
+                    case .cancelled:
+                        state.finishOnce {
+                            if let captured = state.currentCaptured() {
+                                continuation.resume(returning: captured)
+                            } else {
+                                continuation.resume(throwing: CancellationError())
+                            }
+                        }
+                    default:
+                        break
+                    }
+                }
+
+                if Task.isCancelled {
                     connection.cancel()
-                    if let captured = state.currentCaptured() {
-                        continuation.resume(returning: captured)
-                    } else {
-                        continuation.resume(throwing: TransferError.remote(L10n.tr("获取服务器证书超时。", "Timed out inspecting server certificate.")))
-                    }
+                } else {
+                    connection.start(queue: queue)
                 }
             }
-
-            connection.stateUpdateHandler = { connState in
-                switch connState {
-                case .ready:
-                    state.finishOnce {
-                        connection.cancel()
-                        if let captured = state.currentCaptured() {
-                            continuation.resume(returning: captured)
-                        } else {
-                            continuation.resume(returning: ServerCertificateInfo(
-                                protocolTitle: protocolTitle,
-                                host: host,
-                                port: Int(port.rawValue),
-                                isTLS: true,
-                                isSSH: false,
-                                isTrusted: true,
-                                subject: host,
-                                issuer: "TLS Session Resumed",
-                                serialNumber: "—",
-                                sha256Fingerprint: "—",
-                                note: L10n.tr(
-                                    "TLS 会话已完成；未返回可提取的叶证书细节。",
-                                    "TLS handshake completed without leaf certificate details."
-                                )
-                            ))
-                        }
-                    }
-                case .failed(let nwError):
-                    state.finishOnce {
-                        connection.cancel()
-                        if let captured = state.currentCaptured() {
-                            continuation.resume(returning: captured)
-                        } else {
-                            continuation.resume(throwing: TransferError.remote(nwError.localizedDescription))
-                        }
-                    }
-                case .cancelled:
-                    state.finishOnce {
-                        if let captured = state.currentCaptured() {
-                            continuation.resume(returning: captured)
-                        } else {
-                            continuation.resume(throwing: CancellationError())
-                        }
-                    }
-                default:
-                    break
-                }
-            }
-
-            connection.start(queue: queue)
+        } onCancel: {
+            connection.cancel()
         }
     }
 

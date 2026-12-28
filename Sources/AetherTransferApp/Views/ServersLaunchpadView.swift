@@ -348,6 +348,7 @@ struct ServersLaunchpadView: View {
     @State private var deletingFolderTarget: String?
     @State private var showExportOptionsDialog = false
     @State private var deletingProfile: ServerProfile?
+    @State private var copyPasswordProfile: ServerProfile?
     @State private var copyFeedbackMessage: String?
     @State private var copyFeedbackToken = 0
 
@@ -561,6 +562,28 @@ struct ServersLaunchpadView: View {
             return false
         }
         .modifier(LaunchpadBucketSheetModifier(workspace: workspace, origin: .quickConnect))
+        .alert(
+            L10n.tr("复制包含密码的连接信息？", "Copy Connection Info with Password?"),
+            isPresented: Binding(
+                get: { copyPasswordProfile != nil },
+                set: { if !$0 { copyPasswordProfile = nil } }
+            ),
+            presenting: copyPasswordProfile
+        ) { profile in
+            Button(L10n.tr("复制（含密码）", "Copy with Password"), role: .destructive) {
+                copyPasswordProfile = nil
+                copyConnectionInfo(for: profile, includePassword: true)
+            }
+            Button(L10n.tr("取消", "Cancel"), role: .cancel) {
+                copyPasswordProfile = nil
+            }
+        } message: { profile in
+            let label = displayName(for: profile)
+            Text(L10n.tr(
+                "「\(label)」的密码或访问密钥将以明文复制到系统剪贴板（已标记为隐私内容）。确定要继续吗？",
+                "The password or secret key for \"\(label)\" will be copied to the system clipboard (marked as concealed). Continue?"
+            ))
+        }
         .alert(
             L10n.tr("删除服务器书签？", "Delete Server Bookmark?"),
             isPresented: Binding(
@@ -1326,8 +1349,8 @@ struct ServersLaunchpadView: View {
         Button(L10n.tr("复制连接信息", "Copy Connection Info")) {
             copyConnectionInfo(for: profile, includePassword: false)
         }
-        Button(L10n.tr("复制连接信息（含密码）", "Copy Connection Info (with Password)")) {
-            copyConnectionInfo(for: profile, includePassword: true)
+        Button(L10n.tr("复制连接信息（含密码）…", "Copy Connection Info (with Password)…")) {
+            copyPasswordProfile = profile
         }
 
         Menu(L10n.tr("移至文件夹", "Move to Folder")) {
@@ -1805,8 +1828,13 @@ struct ServersLaunchpadView: View {
         }
 
         let formatted = ServerConnectionShareFormatter.format(profile, password: secret)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(formatted, forType: .string)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(formatted, forType: .string)
+        if includePassword, let secret, !secret.isEmpty {
+            pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        }
 
         let feedback: String
         if includePassword {

@@ -376,6 +376,7 @@ public final class ResumableTransfer: @unchecked Sendable {
     public let store: ResumeTransferStore
     private let stateLock = NSLock()
     private var _record: ResumeTransferRecord
+    private var _isRunning = false
 
     private func withLock<T>(_ body: () -> T) -> T {
         stateLock.lock()
@@ -435,11 +436,25 @@ public final class ResumableTransfer: @unchecked Sendable {
         }
     }
 
-    private func updateDownloadState(expectedSize: Int64, offset: Int64, remoteVersion: RemoteFileVersion) -> ResumeTransferRecord {
+    private func updateDownloadState(
+        expectedSize: Int64,
+        offset: Int64,
+        remoteVersion: RemoteFileVersion,
+        partialDigest: Data?
+    ) -> ResumeTransferRecord {
         withLock {
             _record.expectedSize = expectedSize
             _record.retainedBytes = offset
             _record.sourceRemote = remoteVersion
+            _record.partialDigest = partialDigest
+            return _record
+        }
+    }
+
+    private func updatePartialCheckpoint(retainedBytes: Int64, partialDigest: Data?) -> ResumeTransferRecord {
+        withLock {
+            _record.retainedBytes = min(retainedBytes, _record.expectedSize)
+            _record.partialDigest = partialDigest
             return _record
         }
     }
@@ -458,6 +473,18 @@ public final class ResumableTransfer: @unchecked Sendable {
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws {
         try Task.checkCancellation()
+
+        let acquired: Bool = withLock {
+            if _isRunning { return false }
+            _isRunning = true
+            return true
+        }
+        guard acquired else {
+            throw ResumeTransferError.busy
+        }
+        defer {
+            withLock { _isRunning = false }
+        }
 
         switch record.direction {
         case .download:
@@ -480,8 +507,9 @@ public final class ResumableTransfer: @unchecked Sendable {
 
         // Probe remote file
         let remoteDir = RemotePath.parent(record.remotePath)
+        let remoteName = URL(fileURLWithPath: record.remotePath).lastPathComponent
         let entries = try await client.list(remoteDir)
-        guard let entry = entries.first(where: { $0.path == record.remotePath || $0.name == record.name }) else {
+        guard let entry = entries.first(where: { !$0.isDirectory && ($0.path == record.remotePath || $0.name == remoteName) }) else {
             throw TransferError.remote("远端文件不存在: \(record.remotePath)")
         }
 
@@ -504,20 +532,34 @@ public final class ResumableTransfer: @unchecked Sendable {
         // Check local staging
         let staging = stagingLocalURL
         var offset: Int64 = 0
+        var hasValidStaging = false
+        var verifiedPartialDigest: Data? = nil
         if fm.fileExists(atPath: staging.path) {
             let currentPartial = try await ResumeIO.fingerprint(staging)
-            if currentPartial.size > expectedSize {
+            if currentPartial.size > expectedSize || (currentPartial.size == 0 && expectedSize > 0) {
                 try? fm.removeItem(at: staging)
                 offset = 0
             } else {
+                if currentPartial.size > 0, let expectedDigest = record.partialDigest, currentPartial.digest != expectedDigest {
+                    throw ResumeTransferError.sourceChanged
+                }
                 offset = currentPartial.size
+                hasValidStaging = true
+                if currentPartial.size > 0 {
+                    verifiedPartialDigest = currentPartial.digest
+                }
             }
         }
 
-        let currentRecord = updateDownloadState(expectedSize: expectedSize, offset: offset, remoteVersion: currentRemoteVersion)
+        let currentRecord = updateDownloadState(
+            expectedSize: expectedSize,
+            offset: offset,
+            remoteVersion: currentRemoteVersion,
+            partialDigest: verifiedPartialDigest
+        )
         try await store.save(currentRecord)
 
-        if offset < expectedSize {
+        if offset < expectedSize || (expectedSize == 0 && !hasValidStaging) {
             do {
                 try await client.download(
                     record.remotePath,
@@ -531,18 +573,31 @@ public final class ResumableTransfer: @unchecked Sendable {
                     }
                 )
             } catch {
+                var stagingIsEmptyOrMissing = true
+                var retainedPartialSize: Int64 = 0
                 if fm.fileExists(atPath: staging.path) {
                     let size = (try? fm.attributesOfItem(atPath: staging.path)[.size] as? Int64) ?? 0
                     if size == 0 {
                         try? fm.removeItem(at: staging)
-                        if record.retainedBytes == 0 {
-                            try? await store.remove(record.id)
-                        }
+                    } else {
+                        stagingIsEmptyOrMissing = false
+                        retainedPartialSize = size
                     }
+                }
+                let storeCopy = store
+                if stagingIsEmptyOrMissing && record.retainedBytes == 0 {
+                    let recordID = record.id
+                    _ = try? await Task.detached { try await storeCopy.remove(recordID) }.value
+                } else if !stagingIsEmptyOrMissing && retainedPartialSize > 0 {
+                    let digest = try? await Task.detached {
+                        try ResumeIO.fingerprintSync(staging).digest
+                    }.value
+                    let updated = updatePartialCheckpoint(retainedBytes: retainedPartialSize, partialDigest: digest)
+                    _ = try? await Task.detached { try await storeCopy.save(updated) }.value
                 }
                 throw error
             }
-        } else if offset == expectedSize && fm.fileExists(atPath: staging.path) {
+        } else if offset == expectedSize && hasValidStaging {
             try await LocalFileCommit.commit(staging, to: destination, overwrite: record.overwrite)
         }
 
@@ -571,25 +626,28 @@ public final class ResumableTransfer: @unchecked Sendable {
 
         // Check remote staging
         let remoteParent = RemotePath.parent(record.remotePath)
+        let remoteTargetName = URL(fileURLWithPath: record.remotePath).lastPathComponent
         let remoteListing = try await client.list(remoteParent)
-        if !record.overwrite, remoteListing.contains(where: { $0.path == record.remotePath || $0.name == record.name }) {
-            throw TransferError.conflict(record.name)
+        if !record.overwrite, remoteListing.contains(where: { $0.path == record.remotePath || $0.name == remoteTargetName }) {
+            throw TransferError.conflict(remoteTargetName)
         }
         let stagingName = URL(fileURLWithPath: stagingRemotePath).lastPathComponent
         var offset: Int64 = 0
+        var hasRemoteStaging = false
         if let stagingEntry = remoteListing.first(where: { $0.name == stagingName }) {
             if stagingEntry.size > sourceFP.size {
                 try? await client.remove(stagingRemotePath, directory: false)
                 offset = 0
             } else {
                 offset = stagingEntry.size
+                hasRemoteStaging = true
             }
         }
 
         let currentRecord = updateUploadState(expectedSize: sourceFP.size, offset: offset, localVersion: sourceFP)
         try await store.save(currentRecord)
 
-        if offset < sourceFP.size {
+        if offset < sourceFP.size || !hasRemoteStaging {
             try await client.upload(
                 sourceURL,
                 to: record.remotePath,
@@ -602,7 +660,7 @@ public final class ResumableTransfer: @unchecked Sendable {
                     progress(p)
                 }
             )
-        } else if offset == sourceFP.size {
+        } else if offset == sourceFP.size && hasRemoteStaging {
             try await client.rename(stagingRemotePath, to: record.remotePath)
         }
 

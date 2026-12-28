@@ -903,8 +903,11 @@ public final class FileRulesStore: @unchecked Sendable {
         referenceDate: Date = Date()
     ) -> Bool {
         let enabledRules = rules.filter { $0.isEnabled && $0.scope.applies(to: scope) }
+        let trimmedPath = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let effectivePath = trimmedPath.isEmpty ? name : relativePath
         return shouldSkipItem(
-            relativePath: relativePath,
+            relativePath: effectivePath,
+            itemNameOverride: name.isEmpty ? nil : name,
             isDirectory: isDirectory,
             size: size,
             modified: modified,
@@ -917,6 +920,7 @@ public final class FileRulesStore: @unchecked Sendable {
     /// Evaluates whether an item (or any of its ancestor directories) matches `enabledRules`.
     public static func shouldSkipItem(
         relativePath: String,
+        itemNameOverride: String? = nil,
         isDirectory: Bool,
         size: Int64,
         modified: Date?,
@@ -928,10 +932,13 @@ public final class FileRulesStore: @unchecked Sendable {
 
         var cleanRel = relativePath
         if cleanRel.hasPrefix("/") { cleanRel.removeFirst() }
+        if cleanRel.isEmpty, let override = itemNameOverride, !override.isEmpty {
+            cleanRel = override
+        }
         guard !cleanRel.isEmpty else { return false }
 
         let components = cleanRel.split(separator: "/").map(String.init)
-        let itemName = components.last ?? cleanRel
+        let itemName = (itemNameOverride?.isEmpty == false ? itemNameOverride! : (components.last ?? cleanRel))
 
         var prefix = ""
         for idx in 0..<max(0, components.count - 1) {

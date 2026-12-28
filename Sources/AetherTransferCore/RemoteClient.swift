@@ -285,25 +285,29 @@ public struct RemoteClient: RemoteTransport, Sendable {
         rangeEnd: Int64 = -1,
         expectedTotal: Int64 = -1,
         resolvedProxy: (config: NetworkProxyConfig, password: String)? = nil,
-        useEPSV: Bool = true
+        useEPSV: Bool = true,
+        bypassPool: Bool = false
     ) throws -> OpaquePointer {
         let proxySettings = resolvedProxy ?? resolvedProxySettings()
-        let poolKey = ConnectionSessionPool.poolKey(
+        let poolKey = bypassPool ? "" : ConnectionSessionPool.poolKey(
             for: profile,
             credentials: credentials,
             proxyConfig: proxySettings.config,
             proxyPassword: proxySettings.password
         )
         let url = try profile.url(path: path, directory: directory)
-        let request = poolKey.withCString { poolKeyPtr in
-            url.withCString { url in profile.username.withCString { user in credentials.password.withCString { password in
-                profile.privateKeyPath.withCString { key in credentials.passphrase.withCString { passphrase in
-                    (profile.trustedHostKey ?? "").withCString { fingerprint in
+        let request: OpaquePointer? = url.withCString { url in profile.username.withCString { user in credentials.password.withCString { password in
+            profile.privateKeyPath.withCString { key in credentials.passphrase.withCString { passphrase in
+                (profile.trustedHostKey ?? "").withCString { fingerprint in
+                    if poolKey.isEmpty {
+                        return at_create(url, user, password, key, passphrase, fingerprint)
+                    }
+                    return poolKey.withCString { poolKeyPtr in
                         at_create_pooled(poolKeyPtr, url, user, password, key, passphrase, fingerprint)
                     }
-                }}
-            }}}
-        }
+                }
+            }}
+        }}}
         guard let request else { throw TransferError.remote(L10n.tr("无法创建传输连接。", "Unable to create transfer connection.")) }
         if profile.protocolKind == .sftp && profile.useSSHAgent {
             _ = at_set_ssh_agent(request, 1)
@@ -404,6 +408,7 @@ public struct RemoteClient: RemoteTransport, Sendable {
         rangeEnd: Int64 = -1,
         expectedTotal: Int64 = -1,
         useEPSV: Bool = true,
+        bypassPool: Bool = false,
         progress: @escaping @Sendable (TransferProgress) -> Void = { _ in }
     ) async throws -> (output: String, fileTime: Int64) {
         try Task.checkCancellation()
@@ -418,7 +423,8 @@ public struct RemoteClient: RemoteTransport, Sendable {
             rangeEnd: rangeEnd,
             expectedTotal: expectedTotal,
             resolvedProxy: resolvedProxy,
-            useEPSV: useEPSV
+            useEPSV: useEPSV,
+            bypassPool: bypassPool
         )
         let box = RequestBox(pointer: request, callback: progress)
         let outcome = try await withTaskCancellationHandler {
@@ -445,6 +451,33 @@ public struct RemoteClient: RemoteTransport, Sendable {
         if outcome.code == 42 { throw CancellationError() }
         try Task.checkCancellation()
         if outcome.code != 0 {
+            // libcurl 8.15.0 treats 0-byte reads on a reused SFTP connection as a dead connection
+            // and aborts with CURLE_TOO_MANY_REDIRECTS (47). Retry once on a fresh unpooled handle.
+            if profile.protocolKind == .sftp && !bypassPool && outcome.code == 47 {
+                if mode == 1 && offset == nil && !local.isEmpty {
+                    let fm = FileManager.default
+                    if fm.fileExists(atPath: local),
+                       let attrs = try? fm.attributesOfItem(atPath: local),
+                       let size = (attrs[.size] as? NSNumber)?.int64Value,
+                       size == 0 {
+                        try? fm.removeItem(atPath: local)
+                    }
+                }
+                return try await performWithMetadata(
+                    path: path,
+                    directory: directory,
+                    mode: mode,
+                    local: local,
+                    commands: commands,
+                    transferFilename: transferFilename,
+                    offset: offset,
+                    rangeEnd: rangeEnd,
+                    expectedTotal: expectedTotal,
+                    useEPSV: useEPSV,
+                    bypassPool: true,
+                    progress: progress
+                )
+            }
             if Self.isFTPFamily(profile.protocolKind) && profile.ftpPassiveMode && useEPSV && Self.shouldRetryFTPWithPASV(curlCode: outcome.code) {
                 try await Task.sleep(for: .milliseconds(250))
                 return try await performWithMetadata(
@@ -686,6 +719,9 @@ public struct RemoteClient: RemoteTransport, Sendable {
                 try Task.checkCancellation()
                 hadPreexistingTarget = listing?.contains(where: { $0.path == normalizedRemote || $0.name == name }) ?? true
             }
+            if !overwrite && hadPreexistingTarget {
+                throw TransferError.conflict(name)
+            }
 
             do {
                 _ = try await perform(
@@ -708,6 +744,7 @@ public struct RemoteClient: RemoteTransport, Sendable {
     }
 
     public func mkdir(_ path: String) async throws {
+        try RemotePath.validate(path)
         if let transport = httpTransport() {
             try await transport.mkdir(path)
             return
@@ -716,11 +753,23 @@ public struct RemoteClient: RemoteTransport, Sendable {
     }
 
     public func mkdirRecursive(_ path: String) async throws {
+        try RemotePath.validate(path)
         let parts = RemotePath.normalize(path).split(separator: "/").map(String.init)
         var current = ""
         for part in parts {
+            try Task.checkCancellation()
             current += "/" + part
-            _ = try? await mkdir(current)
+            do {
+                try await mkdir(current)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let transferError as TransferError {
+                if case .hostKeyRequired = transferError {
+                    throw transferError
+                }
+            } catch {
+                // Directory may already exist on server; proceed to deeper segments.
+            }
         }
     }
 
@@ -763,6 +812,7 @@ public struct RemoteClient: RemoteTransport, Sendable {
     }
 
     public func remove(_ path: String, directory: Bool) async throws {
+        try RemotePath.validate(path)
         if let transport = httpTransport() {
             try await transport.remove(path, directory: directory)
             return

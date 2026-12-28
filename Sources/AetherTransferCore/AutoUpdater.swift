@@ -286,10 +286,22 @@ public enum AutoUpdater {
         if let digest = zipAsset.digest, digest.lowercased().hasPrefix("sha256:") {
             extractedSHA256 = String(digest.dropFirst("sha256:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
         } else if let body = dto.body {
-            // Look for 64-character hex SHA-256 in release notes body
-            let tokens = body.components(separatedBy: CharacterSet.alphanumerics.inverted)
-            if let hex64 = tokens.first(where: { $0.count == 64 && $0.allSatisfy(\.isHexDigit) }) {
-                extractedSHA256 = hex64.lowercased()
+            // Prefer a 64-character hex SHA-256 on a line referencing the .zip asset before falling back to any 64-hex token.
+            let lines = body.components(separatedBy: .newlines)
+            let zipLower = zipAsset.name.lowercased()
+            func extractHex64(from text: String) -> String? {
+                text.components(separatedBy: CharacterSet.alphanumerics.inverted)
+                    .first(where: { $0.count == 64 && $0.allSatisfy(\.isHexDigit) })?
+                    .lowercased()
+            }
+            if let exactLine = lines.first(where: { $0.lowercased().contains(zipLower) }),
+               let hex64 = extractHex64(from: exactLine) {
+                extractedSHA256 = hex64
+            } else if let zipLine = lines.first(where: { $0.lowercased().contains(".zip") }),
+                      let hex64 = extractHex64(from: zipLine) {
+                extractedSHA256 = hex64
+            } else if let hex64 = extractHex64(from: body) {
+                extractedSHA256 = hex64
             }
         }
         let notes = dto.body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "AetherTransfer v\(cleanVer)"

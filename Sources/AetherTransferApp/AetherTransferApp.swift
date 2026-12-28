@@ -7,6 +7,8 @@ final class AetherAppDelegate: NSObject, NSApplicationDelegate {
     var onDockOpenFiles: (([URL]) -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        try? FileManager.default.removeItem(at: Workspace.dragExportRoot)
+        try? FileManager.default.removeItem(at: Workspace.quickLookPreviewRoot)
         let bundleID = Bundle.main.bundleIdentifier ?? AutoUpdater.expectedBundleIdentifier
         let selfPID = ProcessInfo.processInfo.processIdentifier
         let replacingPID = AutoUpdater.parseReplacingPID()
@@ -150,8 +152,9 @@ final class AetherAppDelegate: NSObject, NSApplicationDelegate {
                 Divider()
 
                 Button(L10n.tr("快速查看", "Quick Look")) {
-                    if let entry = activeWorkspace.selectedEntry {
-                        activeWorkspace.previewItem(entry, remote: !activeWorkspace.remoteSelection.isEmpty)
+                    let role = activeWorkspace.focusedPaneRole
+                    if let entry = activeWorkspace.resolvedSelectionEntries(for: role).first ?? activeWorkspace.selectedEntry {
+                        activeWorkspace.previewItem(entry, remote: role.isRemote)
                     }
                 }
                 .keyboardShortcut(.space, modifiers: [])
@@ -164,8 +167,9 @@ final class AetherAppDelegate: NSObject, NSApplicationDelegate {
                 .disabled(!activeWorkspace.canPreviewSelectedInBrowser)
 
                 Button(L10n.tr("在内置编辑器中打开…", "Edit in Built-in Editor…")) {
-                    if let entry = activeWorkspace.selectedEntry, !entry.isDirectory {
-                        activeWorkspace.openEditor(for: entry, remote: !activeWorkspace.remoteSelection.isEmpty)
+                    let role = activeWorkspace.focusedPaneRole
+                    if let entry = activeWorkspace.resolvedSelectionEntries(for: role).first ?? activeWorkspace.selectedEntry, !entry.isDirectory {
+                        activeWorkspace.openEditor(for: entry, remote: role.isRemote)
                     }
                 }
                 .disabled(activeWorkspace.selectedEntry == nil || activeWorkspace.selectedEntry?.isDirectory == true)
@@ -190,19 +194,20 @@ final class AetherAppDelegate: NSObject, NSApplicationDelegate {
                 Divider()
 
                 Button(L10n.tr("复制所选项目", "Copy Selection")) {
-                    activeWorkspace.copySelection(remote: !activeWorkspace.remoteSelection.isEmpty)
+                    activeWorkspace.copySelection(remote: activeWorkspace.focusedPaneRole.isRemote)
                 }
                 .keyboardShortcut("c", modifiers: [.command, .option])
 
                 Button(L10n.tr("粘贴到当前面板", "Paste Here")) {
-                    activeWorkspace.pasteClipboard(toRemote: activeWorkspace.connectedProfile != nil && !activeWorkspace.remoteSelection.isEmpty)
+                    activeWorkspace.pasteClipboard(toRemote: activeWorkspace.connectedProfile != nil && activeWorkspace.focusedPaneRole.isRemote)
                 }
                 .keyboardShortcut("v", modifiers: [.command, .option])
                 .disabled(activeWorkspace.clipboard == nil)
 
                 Button(L10n.tr("创建副本 (Duplicate)", "Duplicate")) {
-                    if let entry = activeWorkspace.selectedEntry {
-                        activeWorkspace.duplicateItem(entry, remote: !activeWorkspace.remoteSelection.isEmpty)
+                    let role = activeWorkspace.focusedPaneRole
+                    if let entry = activeWorkspace.resolvedSelectionEntries(for: role).first ?? activeWorkspace.selectedEntry {
+                        activeWorkspace.duplicateItem(entry, remote: role.isRemote)
                     }
                 }
                 .keyboardShortcut("d", modifiers: [.command])
